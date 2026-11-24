@@ -7,6 +7,9 @@ import { loadJoinDestinations, hasJoinDestination } from '../Workflows/joinDesti
 import { NODE_COLORS, targetIsSourceWarning } from '../Workflows/nodes/nodeCardShared';
 import { hasRequiredInputs, nodeRequirementMessage } from '../../utils/workflowUtils';
 
+// Must equal MAX_STEPS_PER_QUESTION in public/chat/prompts.js, which quotes it to
+// the model (the renderer cannot import from public/). Sent with every step, so
+// the assistant knows when it is near the cap and can wrap up.
 const MAX_STEPS_PER_QUESTION = 8;
 // Consecutive "Fix it" clicks on a review verdict before the button stops being
 // offered. Each click re-sends the reviewer's remediation to the builder as its
@@ -4483,6 +4486,10 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
             // Stays true for every step of this turn — the model only produces
             // the title when it finally answers, which may be several steps in.
             isNewChat: isFirstMessage,
+            // Where this call sits in the loop. On the last step the assistant
+            // answers with what it found instead of asking for more lookups.
+            step: i + 1,
+            maxSteps: MAX_STEPS_PER_QUESTION,
           });
         } catch (err) {
           appendMessage({

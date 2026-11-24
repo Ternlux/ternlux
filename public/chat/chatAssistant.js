@@ -31,6 +31,8 @@ const fs = require('fs');
 const path = require('path');
 const workflowBuilder = require('./workflowBuilder');
 const { toolsForTurn } = require('./toolSchemas');
+// find_files / search_files over the user's folder and file connections.
+const fileTools = require('./fileTools');
 // The same ~4-chars-per-token heuristic the trimmer budgets with. Imported
 // rather than re-derived so "1000 tokens" means the same thing here as it does
 // when the window is being packed.
@@ -47,8 +49,10 @@ const {
   MAX_QUERY_ROWS,
   MAX_FIELD_CHARS,
   MAX_ACTIONS_PER_STEP,
+  MAX_STEPS_PER_QUESTION,
   MAX_WORKFLOW_PROMPT_CHARS,
   MAX_ROUTER_ROUNDS,
+  stepBudgetNote,
 } = require('./prompts');
 
 const DOCS_ROOT = path.join(__dirname, '..', 'docs');
@@ -219,6 +223,13 @@ function summarizeConnection(c) {
   // table of two. get_tables reads the folder itself.
   if (String(c.dbType || '').toLowerCase() === 'lancedb') {
     out.tables = 'not listed here — the folder gains tables over time; call get_tables';
+    return out;
+  }
+  // A folder connection: every readable file under it, at any depth, is a table,
+  // and files saved there later are too, so the recorded list is only a snapshot.
+  if (c.fileType === 'folder' || c.fileInfo?.isFolder) {
+    out.folder = true;
+    out.tables = 'every CSV/Excel/JSON/Parquet/Avro file in the folder and its subfolders — find them with find_files, or list with get_tables';
     return out;
   }
   const tables = Array.isArray(c.fileInfo?.tables)
@@ -1255,6 +1266,7 @@ const MAIN_TOOLS = new Set([
   'list_connections', 'get_connection',
   'list_executions', 'get_execution',
   'get_tables', 'get_columns', 'run_query',
+  'find_files', 'search_files',
   'http_request', 'run_javascript',
   'build_presentation',
   'plan_workflow_build',
@@ -1958,6 +1970,8 @@ async function runMainTool(name, args, ctx) {
 
   if (SHARED_TOOLS[name]) return SHARED_TOOLS[name](ctx, args);
 
+  if (name === 'find_files')     return fileTools.findFiles(ctx.helpers?.connections || [], args);
+  if (name === 'search_files')   return fileTools.searchFiles(ctx.helpers?.connections || [], args);
   if (name === 'http_request')   return httpRequestTool(ctx, args);
   if (name === 'run_javascript') return runJavascriptTool(ctx, args);
   if (name === 'build_presentation') return buildPresentationTool(ctx, args);
@@ -3412,6 +3426,97 @@ function resolveVisuals(visuals, scratchpad) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Step limit — the answer when the last step ends without one
+// ---------------------------------------------------------------------------
+
+const clip = (s, n) => {
+  const t = String(s ?? '').replace(/\s+/g, ' ').trim();
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+};
+
+// One line per lookup, naming what it touched, so the user can see where the
+// assistant had looked and pick up from there.
+function describeLookup(a) {
+  const args = a.args || {};
+  const where = [args.connection, args.table].filter(Boolean).map(String).join(' › ');
+  let line;
+  switch (a.tool) {
+    case 'run_query': {
+      const rows = extractRows(a.result);
+      const n = a.result?.rowCount ?? (Array.isArray(rows) ? rows.length : null);
+      const q = typeof args.query === 'string' ? args.query : JSON.stringify(args.query ?? '');
+      line = `Queried **${where || 'a connection'}**: \`${clip(q, 140)}\`${n === null ? '' : ` (${n} row${n === 1 ? '' : 's'})`}`;
+      break;
+    }
+    case 'get_tables': line = `Listed the tables in **${where}**`; break;
+    case 'get_columns': line = `Read the columns of **${where}**`; break;
+    case 'read_doc': line = `Read the doc \`${args.path || ''}\``; break;
+    case 'http_request': line = `Called \`${clip(`${args.method || 'GET'} ${args.url || ''}`, 140)}\``; break;
+    case 'run_javascript': line = `Ran a generated function: ${clip(args.request, 140)}`; break;
+    default: line = `\`${a.tool}\` ${clip(canonicalArgs(args), 100)}`;
+  }
+  return a.ok === false ? `${line} — failed: ${clip(a.error, 120)}` : line;
+}
+
+/**
+ * The final result for a last step that produced no answer. Built from the
+ * scratchpad, not by the model: what was looked at, and the newest rows that
+ * came back, so the work done is shown rather than replaced by "Reached the
+ * step limit". Same shape as a model's final answer, plus `stepLimitReached`.
+ */
+function stepLimitResult({ scratchpad, stepIndex, thought, thinking, agentMode, workflowSession }) {
+  const looked = [];
+  for (const s of scratchpad || []) {
+    for (const a of s.actions || []) {
+      if (a && a.tool && a.tool !== 'invalid' && a.tool !== 'final_answer') looked.push({ step: s.index, a });
+    }
+  }
+
+  // The newest successful result holding rows becomes the table under the answer.
+  let visuals = [];
+  for (let i = looked.length - 1; i >= 0; i--) {
+    const { a } = looked[i];
+    if (a.ok === false || isControlEnvelope(a.result)) continue;
+    const rows = extractRows(a.result);
+    if (Array.isArray(rows) && rows.length > 0) {
+      const where = [a.args?.connection, a.args?.table].filter(Boolean).join(' › ');
+      visuals = [tableVisual(where ? `Latest rows from ${where}` : 'Latest rows found', rows)];
+      break;
+    }
+  }
+
+  const parts = ['I reached the step limit for this question before writing an answer, so here is what I found so far.'];
+  if (thought) parts.push(`Where I was: ${clip(thought, 300)}`);
+  if (looked.length) {
+    parts.push(`**What I checked**\n${looked.map(({ a }) => `- ${describeLookup(a)}`).join('\n')}`);
+  } else {
+    parts.push('I had not looked anything up yet.');
+  }
+  if (visuals.length) parts.push('The table below is the most recent result.');
+  parts.push('Ask a follow-up to continue from here — naming the file, sheet or table to look in helps.');
+  const finalAnswer = parts.join('\n\n');
+
+  return {
+    success: true,
+    done: true,
+    stepLimitReached: true,
+    thought,
+    thinking,
+    actions: [],
+    finalAnswer,
+    visuals,
+    chatTitle: null,
+    workflowPlan: null,
+    clarification: false,
+    agentSource: agentMode === 'workflow' ? 'workflow' : 'main',
+    agentMode,
+    nextAgentMode: agentMode,
+    workflowSession,
+    step: { index: stepIndex, thought, thinking, actions: [], finalAnswer },
+  };
+}
+
 // Canonical JSON for a tool call's args — keys sorted recursively so
 // { id: 'x', limit: 5 } and { limit: 5, id: 'x' } hash to the same key.
 function canonicalArgs(args) {
@@ -3486,6 +3591,13 @@ async function runStep({
   // Where the conversation is happening when it is not the in-app panel:
   // { platform: 'telegram' | 'slack' } from a chat-app bridge.
   channel = null,
+  // Where this call sits in the caller's step loop: `step` is 1-based, and
+  // `maxSteps` is the loop's cap. Main mode only. Two turns from the end the
+  // model is told to wrap up; on the last turn nothing but an answer is taken,
+  // so the loop ends on what was found rather than on the limit message.
+  // Callers that send no `step` get the old behaviour.
+  step = null,
+  maxSteps = MAX_STEPS_PER_QUESTION,
   getDb,
   helpers,
 }) {
@@ -3577,6 +3689,16 @@ async function runStep({
       agentMode = 'main';
     }
   }
+
+  // The step budget applies to the main agent answering a question. The
+  // workflow sub-agent ends in a plan, and a focused node's build ends in that
+  // build; cutting either off with a forced answer would lose the work, so they
+  // keep the caller's plain cap.
+  const stepsLeft = agentMode === 'main' && !buildToolName && Number.isInteger(step) && step > 0
+    ? Math.max(1, maxSteps - step + 1)
+    : null;
+  const lastStep = stepsLeft === 1;
+  const budgetNote = stepsLeft === null ? null : stepBudgetNote(stepsLeft, useTools);
 
   // Clarifications are derived from chat history in workflow mode — the
   // renderer flags clarification questions with `clarification: true` and
@@ -3706,7 +3828,7 @@ async function runStep({
     const nudge = scratchpad.length
       ? 'Reply with the next single JSON object (more actions, or finalAnswer).'
       : 'Reply with a single JSON object — either { thought, actions:[...] } or { thought, finalAnswer }.';
-    turnPrompt = `${tail.text}\n\n${nudge}`;
+    turnPrompt = `${tail.text}\n\n${budgetNote ? `${budgetNote}\n\n` : ''}${nudge}`;
   }
 
   // Filled in by trimChatHistoryToFit when the window forced it to remove tool
@@ -3737,6 +3859,9 @@ async function runStep({
       // never the question that work is answering.
       { role: 'user', keep: true, text: `User question: ${message}` },
       ...scratchpadToToolTurns(scratchpad),
+      // Newest turn, so the cached prefix before it is unchanged. `keep`, like
+      // the question: trimming must never drop the instruction to wrap up.
+      ...(budgetNote ? [{ role: 'user', keep: true, text: budgetNote }] : []),
     ];
 
     let res;
@@ -3760,7 +3885,11 @@ async function runStep({
 
     const calls = (res.toolCalls || []).filter((c) => c && c.tool);
     const finalCall = calls.find((c) => c.tool === 'final_answer');
-    const toolCalls = calls.filter((c) => c.tool !== 'final_answer');
+    // On the last step an answer wins over any lookups batched with it: those
+    // would not run anyway (see the last-step stop below the parse).
+    const toolCalls = lastStep && String(finalCall?.args?.answer || '').trim()
+      ? []
+      : calls.filter((c) => c.tool !== 'final_answer');
 
     // Classify the text channel BEFORE the no-calls branch below, because a
     // mis-used text channel is not conditional on the absence of calls. The
@@ -3804,8 +3933,12 @@ async function runStep({
       // Note this reads the envelope's answer out of `fromText`, not `thought`:
       // `thought` has already been cleared above for exactly these kinds, which
       // is what stops the wrapper being shown as a status line beside it.
+      // On the last step there is no next one to retry in, so prose is taken now.
       const finalAnswer = structured
-        || (retried && fromText.kind !== 'turnObject' ? fromText.answer : '');
+        || ((retried || lastStep) && fromText.kind !== 'turnObject' ? fromText.answer : '');
+      if (!finalAnswer && lastStep) {
+        return stepLimitResult({ scratchpad, stepIndex, thought, thinking, agentMode, workflowSession });
+      }
       if (finalAnswer) {
         // Both agents may attach visuals: they answer into the same chat bubble,
         // and the sub-agent shows the user real data too (candidate tables, a
@@ -3975,6 +4108,9 @@ async function runStep({
 
     // Branch A — one or more tool calls.
     actions = parsed.actions;
+    if (lastStep) {
+      return stepLimitResult({ scratchpad, stepIndex, thought, thinking, agentMode, workflowSession });
+    }
     if (!Array.isArray(actions) || actions.length === 0) {
       return {
         success: true,
@@ -3994,6 +4130,13 @@ async function runStep({
         },
       };
     }
+  }
+
+  // Last step, and the model asked for more lookups instead of answering. They
+  // are not run — nothing would read their results — and the turn ends on what
+  // was already found instead of on the limit message.
+  if (lastStep) {
+    return stepLimitResult({ scratchpad, stepIndex, thought, thinking, agentMode, workflowSession });
   }
 
   if (actions.length > MAX_ACTIONS_PER_STEP) actions = actions.slice(0, MAX_ACTIONS_PER_STEP);

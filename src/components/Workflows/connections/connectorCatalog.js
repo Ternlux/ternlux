@@ -15,6 +15,7 @@ export const LOGO_PREFIX_2026_11 = 'http://www.ternlux.com/wp-content/uploads/20
 export const CONNECTION_TYPES = [
   // Local files
   { key: 'spreadsheet', title: 'CSV / Excel',     description: 'Query CSV or Excel files in place, no import step',     category: 'file', img: LOGO_PREFIX + 'CSV.png',  fileBased: true, tone: '#1890ff' },
+  { key: 'folder',      title: 'Folder',          description: 'Every CSV, Excel, JSON, Parquet and Avro file in a folder and its subfolders', category: 'file', letters: 'FO', tone: '#13a8a8', fileBased: true },
   { key: 'json',        title: 'JSON',            description: 'Query JSON files in place, no import step',             category: 'file', img: LOGO_PREFIX + 'JSON.png', fileBased: true, tone: '#fa8c16' },
   { key: 'duckdb',      title: 'DuckDB',          description: 'Connect to an existing DuckDB database file',           category: 'file', img: LOGO_PREFIX_2026_11 + 'DuckDB.png', letters: 'DD', tone: '#fff100', fileBased: true },
   { key: 'sqlite',      title: 'SQLite',          description: 'Connect to an existing SQLite database file',           category: 'file', img: LOGO_PREFIX + 'SQLite.png', letters: 'SQ', tone: '#0f80cc', fileBased: true },

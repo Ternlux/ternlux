@@ -20,7 +20,7 @@ number of workflows.
 
 | Type | What it points at | Examples |
 | --- | --- | --- |
-| Local file | A file read in place by DuckDB | CSV / Excel, JSON, Parquet, Avro, DuckDB, SQLite, LanceDB |
+| Local file | A file, or a whole folder, read in place by DuckDB | CSV / Excel, JSON, Parquet, Avro, DuckDB, SQLite, LanceDB, a folder of these |
 | Database | Plugin-driven database connection | PostgreSQL, MySQL / MariaDB, SQL Server, MongoDB, BigQuery, Snowflake |
 | Cloud storage | Bucket-style storage with object pickers | S3, Google Cloud Storage, Azure Blob, Dropbox, Google Drive, OneDrive, Google Sheets |
 | API | REST API base URL plus your own key/value credentials, or a ready-made vendor connection | Auth headers, API keys, tenant ids; [GitHub, HubSpot, Stripe, Notion and more](../plugins/connectors/api-presets/README.md) |
@@ -30,6 +30,35 @@ Adding a local file does not import or convert it. Ternlux asks DuckDB
 what tables the file holds and records them; the file stays where you put
 it. A workbook contributes one table per sheet, and a `.duckdb` or
 `.sqlite` file contributes the tables inside it.
+
+## Folder connections
+
+A **Folder** connection (Local Files → Folder) points at a directory
+instead of a file. Every CSV, Excel, JSON, Parquet and Avro file under it,
+**including subfolders**, is a table, and files saved there later become
+tables without re-adding anything: the folder is listed again each time it
+is used. Nothing is imported.
+
+- **Table names** come from each file's path inside the folder:
+  `sales/q3/invoices.csv` is `sales_q3_invoices`, a name that would start
+  with a digit gets `t_` in front (`2026/q3.csv` → `t_2026_q3`), and each
+  sheet of a multi-sheet workbook is `<file>__<sheet>`. Names that collide
+  get `_2`, `_3`.
+- **Skipped**: hidden folders, `node_modules` and similar, symbolic links
+  (never followed, so nothing outside the folder is reachable), Excel lock
+  files (`~$…`), database files, and files whose names look like
+  credentials (`.env`, `secret`, `credential`, `password`, `api_key`…).
+- **Limits**: up to 5,000 files and 12 levels deep; past that the folder
+  is listed only in part, and the connection says so.
+- **Read-only** through the assistant's `run_query`; only the tables a
+  query names are opened.
+- In the chat, **find_files** finds files across folder and file
+  connections by path, format, date or column name, and **search_files**
+  finds rows containing a value inside them, each with
+  connection › file › sheet › row. See [Chat assistant](../chat-assistant/README.md).
+- A workflow Data Source can use the files that were in the folder when
+  the connection was saved (re-save the connection to pick up new ones);
+  reading new files in a workflow as they arrive is not supported yet.
 
 Every local file connection is backed by the same DuckDB engine whatever
 its format — the format is recorded alongside the path rather than

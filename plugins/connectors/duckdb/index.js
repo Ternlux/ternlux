@@ -41,6 +41,8 @@ const path = require('path');
 // public/ and plugins/ are siblings in both the repo and the packaged app.
 // eslint-disable-next-line import/no-dynamic-require
 const duck = require(path.join(__dirname, '..', '..', '..', 'public', 'duckdb'));
+// eslint-disable-next-line import/no-dynamic-require
+const folders = require(path.join(__dirname, '..', '..', '..', 'public', 'imports', 'folderCatalog'));
 
 /** Short, stable token for a connection — the tiebreaker when names collide. */
 function idToken(connectionId, config) {
@@ -110,6 +112,13 @@ const isDatabase = (filePath) => /\.(duckdb|sqlite|sqlite3|db)$/i.test(String(fi
  * Null for every other format, which has only one table per file.
  */
 function tablesOf(config) {
+  // A FOLDER connection: every readable file under it, at any depth, read from
+  // the folder itself on every call so a file saved there later is a table
+  // straight away. The table map recorded on the connection is only a snapshot
+  // for workflows, so it is not consulted here.
+  if (folders.isFolder(config.dbPath)) {
+    return folders.catalog(config.dbPath).tables.map((t) => ({ name: t.name, path: t.path, sheet: t.sheet }));
+  }
   const sheets = config.tableSheets && typeof config.tableSheets === 'object' ? config.tableSheets : {};
   const paths = config.tablePaths && typeof config.tablePaths === 'object' ? config.tablePaths : null;
   if (paths && Object.keys(paths).length) {
@@ -275,7 +284,7 @@ async function buildSchema(config, connectionId) {
 
   const tables = [];
   for (const table of tablesOf(config)) {
-    const format = config.format || duck.detectFormat(table.path);
+    const format = (folders.isFolder(config.dbPath) ? null : config.format) || duck.detectFormat(table.path);
     const from = await duck.tableRef(table.path, format, { sheet: table.sheet });
     const ref = `${duck.quoteIdentifier(schema)}.${duck.quoteIdentifier(table.name)}`;
     await duck.exec(`CREATE OR REPLACE VIEW ${ref} AS SELECT * FROM ${from}`);
@@ -398,7 +407,7 @@ async function listTables(config, connectionId) {
       kind: 'file',
       ref: `${duck.quoteIdentifier(schema)}.${duck.quoteIdentifier(table.name)}`,
       path: table.path,
-      format: config.format || duck.detectFormat(table.path),
+      format: (folders.isFolder(config.dbPath) ? null : config.format) || duck.detectFormat(table.path),
       from: null,
       sheet: table.sheet,
     }));

@@ -185,6 +185,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('file:register-local', params),
 
   /**
+   * Record a folder as a data source: every readable file under it, at any
+   * depth, is a table, including files added later. Nothing is imported.
+   * Returns { success, root, summary: { files, tables, byFormat, truncated }, tables }.
+   * @param {{ folderPath: string }} params
+   */
+  registerLocalFolder: (params) =>
+    ipcRenderer.invoke('file:register-folder', params),
+
+  /**
    * Subscribe to progress from a running file import. Imports stream in
    * batches, so this fires roughly four times a second with what has landed
    * so far — pass an `importId` to registerLocalFile and match on it.
@@ -606,9 +615,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
       // the chat's name as `chatTitle` alongside its answer — there is no
       // separate naming call.
       isNewChat = false,
+      // This call's place in the renderer's step loop (1-based) and the loop's
+      // cap. Lets the assistant wrap up before the cap instead of hitting it.
+      step = null,
+      maxSteps = null,
     } = {}) => ipcRenderer.invoke('chat:step', {
       message, history, scratchpad, activeContext, provider, agentMode, workflowSession,
-      triggerPlanWorkflowBuild, targetNode, isNewChat,
+      triggerPlanWorkflowBuild, targetNode, isNewChat, step, maxSteps,
     }),
 
     /**

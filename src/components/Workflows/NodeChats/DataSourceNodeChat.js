@@ -1103,6 +1103,7 @@ const DataSourceNodeChat = ({
       spreadsheet: 'Add Spreadsheet',
       parquet: 'Upload Parquet File',
       avro: 'Upload Avro File',
+      folder: 'Add Folder',
     };
     if (titleMap[dbType]) return titleMap[dbType];
     const plugin = resolveConnectorPlugin(installedPlugins, dbType);
@@ -1114,7 +1115,7 @@ const DataSourceNodeChat = ({
     if (!activeDbType) return null;
     // Same set the connector picker offers under "Local Files" — leaving
     // lancedb out here meant choosing it opened no form at all.
-    if (['sqlite', 'lancedb', 'json', 'spreadsheet', 'parquet', 'avro'].includes(activeDbType)) {
+    if (['sqlite', 'lancedb', 'json', 'spreadsheet', 'parquet', 'avro', 'folder'].includes(activeDbType)) {
       return () => (
         <LocalFileConnectionForm
           fileType={activeDbType}

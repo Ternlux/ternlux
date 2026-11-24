@@ -26,7 +26,7 @@ const FILE_TYPE_BY_EXT = {
 // The file-backed forms, i.e. the values detectFileType can return plus the
 // dialog-only lancedb. Used to decide whether a form type is a local file.
 export const LOCAL_FILE_FORM_TYPES = [
-  'duckdb', 'sqlite', 'lancedb', 'json', 'spreadsheet', 'parquet', 'avro',
+  'duckdb', 'sqlite', 'lancedb', 'json', 'spreadsheet', 'parquet', 'avro', 'folder',
 ];
 
 export const LOCAL_FILE_MODAL_TITLES = {
@@ -37,14 +37,23 @@ export const LOCAL_FILE_MODAL_TITLES = {
   spreadsheet: 'Add Spreadsheet',
   parquet: 'Upload Parquet File',
   avro: 'Upload Avro File',
+  folder: 'Add Folder',
 };
 
-export const SUPPORTED_DROP_HINT = 'CSV · Excel · JSON · Parquet · Avro · DuckDB · SQLite';
+export const SUPPORTED_DROP_HINT = 'CSV · Excel · JSON · Parquet · Avro · DuckDB · SQLite · a folder';
 
 // Only the extension is checked. The browser fills File.type from the OS
 // registry, which is empty or wrong for most of these formats (.parquet, .avro
 // and .csv all come through inconsistently), so a MIME check rejects valid files.
-export const detectFileType = (filename) => {
+//
+// Accepts a dropped File as well as a name: a dropped FOLDER (flagged by
+// collectDroppableFiles) has no extension to check and opens the Folder form.
+export const detectFileType = (fileOrName) => {
+  if (fileOrName && typeof fileOrName === 'object') {
+    if (fileOrName.ternluxIsDirectory) return 'folder';
+    return detectFileType(fileOrName.name);
+  }
+  const filename = fileOrName;
   const dot = String(filename || '').lastIndexOf('.');
   if (dot < 0) return null;
   return FILE_TYPE_BY_EXT[String(filename).toLowerCase().slice(dot)] || null;
@@ -60,14 +69,25 @@ export const collectDroppableFiles = (event) => {
   const files = Array.from(event.dataTransfer?.files || []);
   if (files.length === 0) return [];
 
-  const oversized = files.filter((f) => f.size > MAX_FILE_BYTES);
-  const valid = files.filter((f) => detectFileType(f.name) && f.size <= MAX_FILE_BYTES);
+  // A dropped folder arrives as a File with no extension. Only the matching
+  // DataTransferItem can say it is a directory, and only during the drop event
+  // itself, so it is read now and carried on the File for the form to pick up.
+  const items = Array.from(event.dataTransfer?.items || []).filter((it) => it.kind === 'file');
+  items.forEach((it, i) => {
+    const entry = typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null;
+    if (entry && entry.isDirectory && files[i]) {
+      try { files[i].ternluxIsDirectory = true; } catch (_err) { /* frozen object: treated as a file */ }
+    }
+  });
+
+  const oversized = files.filter((f) => !f.ternluxIsDirectory && f.size > MAX_FILE_BYTES);
+  const valid = files.filter((f) => detectFileType(f) && (f.ternluxIsDirectory || f.size <= MAX_FILE_BYTES));
 
   if (valid.length === 0) {
     message.error(
       oversized.length === files.length
         ? 'File size must be less than 50GB.'
-        : 'Unsupported file type. Drop a CSV, Excel, JSON, Parquet, Avro, DuckDB, or SQLite file.',
+        : 'Unsupported file type. Drop a CSV, Excel, JSON, Parquet, Avro, DuckDB, or SQLite file, or a folder.',
     );
     return [];
   }

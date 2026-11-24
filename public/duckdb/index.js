@@ -373,9 +373,63 @@ function xlsxRef(filePath, sheet) {
  * whole. This is what lets a call site that only ever had a path and a table
  * name address the right sheet without carrying a new field.
  */
-const sheetFor = (filePath, tableName) => (
-  tableName && xlsxFile.isWorkbook(filePath) ? tableName : null
-);
+/**
+ * A file path (or sheet name) as an unquoted SQL identifier: letters, digits,
+ * underscores; `t_` in front of one that would start with a digit. Folder
+ * connections name their tables with it (imports/folderCatalog.js), and sheetFor
+ * uses the same rule to map such a name back to its sheet.
+ */
+function sanitizeFileTableName(s) {
+  const out = String(s || '')
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Za-z0-9_]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!out) return 't';
+  return /^[0-9]/.test(out) ? `t_${out}` : out;
+}
+
+/**
+ * The sheet a table name means in a workbook, or null for anything else.
+ *
+ * A single-file workbook connection names each table after its sheet, so the
+ * name IS the sheet. A folder connection cannot: its tables are named after the
+ * file's path, `<file>__<sheet>` (sheet sanitized), or just `<file>` for a
+ * one-sheet workbook. Passing those through as the sheet failed with
+ * `Sheet "e2e_e2e__stores" not found`, so the name is matched against the
+ * workbook's real sheets: exactly, then case-insensitively, then by the
+ * sanitized `__<sheet>` suffix, then — for a one-sheet workbook — that sheet.
+ */
+const sheetFor = (filePath, tableName) => {
+  if (!tableName || !xlsxFile.isWorkbook(filePath)) return null;
+  let sheets;
+  try { sheets = xlsxFile.listSheets(filePath) || []; } catch (_err) { return tableName; }
+  const name = String(tableName);
+  if (sheets.includes(name)) return name;
+  const ci = sheets.find((s) => s.toLowerCase() === name.toLowerCase());
+  if (ci) return ci;
+  const cut = name.lastIndexOf('__');
+  if (cut >= 0) {
+    const suffix = name.slice(cut + 2).toLowerCase();
+    const bySuffix = sheets.find((s) => sanitizeFileTableName(s).toLowerCase() === suffix);
+    if (bySuffix) return bySuffix;
+  }
+  if (sheets.length === 1) return sheets[0];
+  return name;
+};
+
+/**
+ * When `filePath` is a FOLDER connection's directory, the file and sheet that
+ * `tableName` names inside it ({ path, sheet }); null for anything else. Read
+ * from the folder now, so a file saved after the connection was made resolves.
+ */
+function folderTableFor(filePath, tableName) {
+  // Required here, not at the top: folderCatalog requires this module.
+  // eslint-disable-next-line global-require
+  const folders = require('../imports/folderCatalog');
+  if (!folders.isFolder(filePath)) return null;
+  return folders.resolveTable(filePath, tableName);
+}
 
 /** Load the extension a format needs, if it needs one. */
 async function ensureFormatSupport(format) {
@@ -889,6 +943,11 @@ async function* streamFileRows(filePath, format = null, { sheet = null } = {}) {
  * carry the decision on its own.
  */
 async function* streamLocalRows(filePath, tableName, { format = null, sheet = null } = {}) {
+  const inFolder = folderTableFor(filePath, tableName);
+  if (inFolder) {
+    yield* streamFileRows(inFolder.path, null, { sheet: inFolder.sheet });
+    return;
+  }
   if (isDatabaseFile(filePath)) {
     yield* streamTableRowsAt(filePath, tableName);
     return;
@@ -904,6 +963,11 @@ async function* streamLocalRows(filePath, tableName, { format = null, sheet = nu
  * @returns {Promise<{name: string, type: string}[]>}
  */
 async function describeLocalSource(filePath, tableName, { format = null, sheet = null } = {}) {
+  const inFolder = folderTableFor(filePath, tableName);
+  if (inFolder) {
+    const { columns } = await query(`SELECT * FROM ${await tableRef(inFolder.path, null, { sheet: inFolder.sheet })} LIMIT 0`);
+    return columns;
+  }
   const ref = isDatabaseFile(filePath)
     ? await attachedTableRef(filePath, tableName)
     : await tableRef(filePath, format, { sheet });
@@ -2076,6 +2140,8 @@ module.exports = {
   detectFormat,
   isReadable,
   sheetFor,
+  sanitizeFileTableName,
+  folderTableFor,
   listSheets: xlsxFile.listSheets,
   isWorkbook: xlsxFile.isWorkbook,
   isLegacyWorkbook: xlsxFile.isLegacyWorkbook,

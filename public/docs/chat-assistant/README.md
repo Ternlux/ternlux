@@ -14,6 +14,11 @@ node types that have no form of their own.
 - **Answer questions about your workspace** — list and inspect workflows,
   connections, and past executions, and read this documentation to
   explain how Ternlux behaves.
+- **Find and search local files** — `find_files` finds files in your
+  folder and file connections (any depth, including files saved since you
+  added the folder) by path, format, date or column name; `search_files`
+  finds the rows that contain a value, naming the file, sheet and row. See
+  [Folder connections](../connections/README.md#folder-connections).
 - **Fetch live data** — run a read-only query against any saved
   connection, call a public HTTP endpoint, or generate a one-off
   JavaScript function for logic a single query can't express (per-row AI

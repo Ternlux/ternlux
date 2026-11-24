@@ -1426,6 +1426,15 @@ function toClaudeMessages(turns) {
       if (content.length > 0) messages.push({ role: 'assistant', content });
       continue;
     }
+    // A plain user turn right after tool results (the step loop's runtime note,
+    // see stepBudgetNote) joins that same user message as a text block after
+    // the tool_result blocks, so the request never carries two user messages
+    // in a row.
+    const prev = messages[messages.length - 1];
+    if (prev && prev.role === 'user' && Array.isArray(prev.content)) {
+      prev.content.push({ type: 'text', text: turn.text || '' });
+      continue;
+    }
     messages.push({ role: 'user', content: turn.text || '' });
   }
   return messages;

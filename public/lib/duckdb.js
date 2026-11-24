@@ -14,6 +14,38 @@
 
 const path = require('path');
 const duck = require('../duckdb');
+const folders = require('../imports/folderCatalog');
+
+/**
+ * A third kind of `dbPath`: a FOLDER. Every readable file in it, at any depth,
+ * is a table (see imports/folderCatalog.js for naming). Views are registered
+ * only for the tables a query names — a folder of two thousand files must not
+ * register two thousand views per query.
+ */
+async function ensureFolderViews(dbPath, tables) {
+  const registered = [];
+  for (const t of tables) {
+    const ref = await duck.tableRef(t.path, null, { sheet: t.sheet || null });
+    await duck.exec(`CREATE OR REPLACE VIEW ${duck.quoteIdentifier(t.name)} AS SELECT * FROM ${ref}`);
+    registered.push(t.name);
+  }
+  return registered;
+}
+
+async function runFolderQuery(dbPath, sql) {
+  const cat = folders.catalog(dbPath);
+  const named = folders.tablesNamedIn(sql, cat.tables);
+  if (named.length === 0) {
+    const some = cat.tables.slice(0, 15).map((t) => t.name).join(', ');
+    throw new Error(
+      `The query names no table in this folder. Its tables are named after each file's path inside the folder`
+      + `${some ? `, e.g. ${some}` : ' (the folder has no readable files)'}${cat.tables.length > 15 ? ', …' : ''}. `
+      + 'List them with get_tables, or find one with find_files.',
+    );
+  }
+  await ensureFolderViews(dbPath, named);
+  return (await duck.query(sql)).rows;
+}
 
 /**
  * True when the path is a database rather than a data file.
@@ -114,6 +146,9 @@ async function runQuery({ dbPath, query, operation, docs, tableName, mode = 'rep
       throw new Error(`DuckDB runQuery does not support operation "${operation}" — write rows with { operation: 'insert', docs }, or send SQL as \`query\`.`);
     }
     if (!dbPath) throw new Error('Writing rows requires dbPath');
+    if (folders.isFolder(dbPath)) {
+      throw new Error('A folder connection is read-only: write to a file or a database connection instead.');
+    }
     const rows = Array.isArray(docs) ? docs : [];
     if (rows.length === 0) throw new Error('DuckDB write requires at least one row');
     if (mode !== 'replace' && mode !== 'append') {
@@ -133,6 +168,11 @@ async function runQuery({ dbPath, query, operation, docs, tableName, mode = 'rep
   }
 
   if (!query) throw new Error('DuckDB runQuery requires a query string');
+  if (folders.isFolder(dbPath)) {
+    const folderSql = typeof query === 'string' ? query : query.query;
+    if (!folderSql) throw new Error('DuckDB runQuery requires a query string');
+    return runFolderQuery(dbPath, folderSql);
+  }
   // Every table is registered before the query runs, not just the first — the
   // caller's SQL may name any sheet of a workbook, and may join two of them.
   const [scope] = await ensureViews(dbPath);
@@ -146,6 +186,8 @@ async function runQuery({ dbPath, query, operation, docs, tableName, mode = 'rep
 }
 
 async function getTables({ dbPath } = {}) {
+  // A folder lists its catalog without opening a single file.
+  if (folders.isFolder(dbPath)) return folders.catalog(dbPath).tables.map((t) => t.name);
   if (isDb(dbPath)) return duck.tablesAt(dbPath);
   // The registered names, so a workbook reports its sheets rather than the one
   // name the file happens to have.
@@ -153,6 +195,14 @@ async function getTables({ dbPath } = {}) {
 }
 
 async function getColumns({ dbPath, table } = {}) {
+  if (folders.isFolder(dbPath)) {
+    const { tables } = folders.catalog(dbPath);
+    const t = tables.find((x) => x.name.toLowerCase() === String(table || '').toLowerCase()) || (!table && tables[0]);
+    if (!t) throw new Error(`No table "${table}" in this folder. List them with get_tables.`);
+    const schema = await folders.schemaOf(t);
+    if (!schema) throw new Error(`"${t.name}" (${t.rel}${t.sheet ? ` › ${t.sheet}` : ''}) could not be read.`);
+    return schema.columns;
+  }
   if (isDb(dbPath)) {
     const alias = await duck.attachDb(dbPath);
     const columns = await duck.describe(

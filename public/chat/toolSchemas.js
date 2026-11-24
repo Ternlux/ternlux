@@ -429,10 +429,56 @@ const FINAL_ANSWER_TOOL = {
   },
 };
 
+// ── Local files: the user's folder and file connections ─────────────────────
+const FILE_FILTERS = {
+  connection: { type: 'string', description: 'Only this folder or file connection (name or id). Omit to cover all of them.' },
+  name: { type: 'string', description: 'File path filter: a substring ("invoice"), or a glob ("**/2026/*.csv", "vendors*.xlsx").' },
+  format: { type: 'string', enum: ['csv', 'xlsx', 'excel', 'json', 'parquet', 'avro'] },
+  modified_after: { type: 'string', description: 'ISO date, e.g. 2026-11-01.' },
+  modified_before: { type: 'string', description: 'ISO date.' },
+};
+const FILE_TOOLS = [
+  {
+    name: 'find_files',
+    description: 'Find files in the user\'s folder and file connections, including nested subfolders and files saved '
+      + 'since the connection was added. Matches on path, format, modified date and (with `column`) column names. '
+      + 'Opens no file except to read column names. Returns connection, table (the name run_query uses), file path '
+      + 'inside the folder, sheet, size and modified date, newest first.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        ...FILE_FILTERS,
+        column: { type: 'string', description: 'Keep files with a column whose name contains this, e.g. "email".' },
+        limit: { type: 'number', description: 'Default 50.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'search_files',
+    description: 'Search INSIDE the user\'s local files (CSV, Excel, JSON, Parquet, Avro) for rows containing a value, '
+      + 'case-insensitive, in any column or only in columns whose names contain `column`. Returns each matching row with '
+      + 'connection › file › sheet › row number, newest files first. Bounded by table count, time and `limit`; it says '
+      + 'when it stopped early. Narrow with the same filters as find_files.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'The value to look for: a name, ID, email, city…' },
+        ...FILE_FILTERS,
+        column: { type: 'string', description: 'Only search columns whose names contain this.' },
+        limit: { type: 'number', description: 'Matching rows to return in all. Default 30, max 100.' },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+  },
+];
+
 const MAIN_SCHEMAS = [
   ...DOC_TOOLS,
   ...WORKFLOW_READ_TOOLS,
   ...CONNECTION_TOOLS,
+  ...FILE_TOOLS,
   ...EXECUTION_TOOLS,
   ...EXTERNAL_TOOLS,
   ...MAIN_ONLY_TOOLS,

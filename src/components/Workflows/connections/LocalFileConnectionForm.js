@@ -5,7 +5,8 @@ import {
   FileTextOutlined,
   DatabaseOutlined,
   CheckCircleOutlined,
-  LoadingOutlined
+  LoadingOutlined,
+  FolderOpenOutlined
 } from '@ant-design/icons';
 import { ReactComponent as ParquetIcon } from '../../ConnectorImages/Parquet.svg';
 import { ReactComponent as AvroIcon } from '../../ConnectorImages/Avro.svg';
@@ -51,7 +52,7 @@ const DbIcon = ({ Icon, bg }) => (
 );
 
 const LocalFileConnectionForm = ({
-  fileType, // 'duckdb', 'sqlite', 'lancedb', 'json', 'spreadsheet', 'parquet', 'avro'
+  fileType, // 'duckdb', 'sqlite', 'lancedb', 'json', 'spreadsheet', 'parquet', 'avro', 'folder'
   onSave,
   onCancel,
   editingConnection,
@@ -59,6 +60,9 @@ const LocalFileConnectionForm = ({
   existingConnections = []
 }) => {
   const [form] = Form.useForm();
+  // A folder connection points at a DIRECTORY: every readable file under it, at
+  // any depth, becomes a table — including files saved there later.
+  const isFolder = fileType === 'folder';
   const [filePath, setFilePath] = useState(editingConnection?.fileInfo?.filePath || '');
   const [fileName, setFileName] = useState(editingConnection?.fileInfo?.originalName || '');
   const [uploading, setUploading] = useState(false);
@@ -124,8 +128,8 @@ const LocalFileConnectionForm = ({
     };
 
     try {
-      // For LanceDB, open directory instead of file
-      const dialogOptions = fileType === 'lancedb'
+      // LanceDB and a folder connection pick a directory, not a file.
+      const dialogOptions = (fileType === 'lancedb' || isFolder)
         ? { properties: ['openDirectory'] }
         : { properties: ['openFile'], filters: filters[fileType] || [] };
 
@@ -135,8 +139,8 @@ const LocalFileConnectionForm = ({
         const selectedPath = result.filePaths[0];
         const selectedFileName = selectedPath.split(/[\\/]/).pop();
 
-        // For LanceDB (directory), skip file extension validation
-        if (fileType !== 'lancedb') {
+        // A directory has no extension to validate.
+        if (fileType !== 'lancedb' && !isFolder) {
           // Validate file extension for file-based types
           if (!isValidFileType(selectedFileName)) {
             setIsDialogOpen(false);
@@ -153,7 +157,7 @@ const LocalFileConnectionForm = ({
           form.setFieldValue('name', nameWithoutExt);
         }
 
-        message.success('File selected successfully');
+        message.success(isFolder ? 'Folder selected' : 'File selected successfully');
       }
     } catch (error) {
       console.error('File dialog error:', error);
@@ -198,6 +202,24 @@ const LocalFileConnectionForm = ({
   };
 
   const handleBeforeUpload = async (file) => {
+    // A dropped folder (flagged by collectDroppableFiles) gives its path the same
+    // way a file does. Anything else dropped on the Folder form is not a folder.
+    if (isFolder) {
+      if (!file?.ternluxIsDirectory) {
+        message.info('Drop a folder here, or click to choose one');
+        return Upload.LIST_IGNORE;
+      }
+      const folderPath = window.electronAPI?.getFilePath ? window.electronAPI.getFilePath(file) : null;
+      if (!folderPath) {
+        message.error('Could not read the folder path. Click to choose the folder instead.');
+        return Upload.LIST_IGNORE;
+      }
+      setFilePath(folderPath);
+      setFileName(file.name);
+      if (!form.getFieldValue('name')) form.setFieldValue('name', file.name);
+      message.success('Folder selected');
+      return false;
+    }
     // Validate file type (skip for LanceDB directories)
     if (fileType !== 'lancedb' && !isValidFileType(file.name)) {
       return Upload.LIST_IGNORE;
@@ -288,7 +310,7 @@ const LocalFileConnectionForm = ({
       const values = form.getFieldsValue();
 
       if (!filePath) {
-        message.error('Please select a file');
+        message.error(isFolder ? 'Please select a folder' : 'Please select a file');
         return;
       }
 
@@ -325,7 +347,37 @@ const LocalFileConnectionForm = ({
       // which DuckDB reads through extensions that ship with the app — is
       // registered by path and queried in place, so adding a file is instant
       // regardless of its size, and an edit goes back into the file itself.
-      if (['spreadsheet', 'parquet', 'avro', 'json'].includes(fileType)) {
+      if (isFolder) {
+        // Nothing is read here: the folder is listed to show what is in it, and
+        // every query lists it again, so a file saved later is a table at once.
+        setUploadProgress(IMPORT_BAND_START);
+        const result = window.electronAPI?.registerLocalFolder
+          ? await window.electronAPI.registerLocalFolder({ folderPath: filePath })
+          : { success: false, message: 'Folder connections require the desktop app' };
+        if (!result?.success) {
+          message.error('Failed to add folder: ' + (result?.message || 'unknown error'));
+          setUploading(false);
+          setUploadProgress(0);
+          return;
+        }
+        targetDbType = 'duckdb';
+        fileFormat = null; // each file's own format, detected per file
+        targetFilePath = result.root;
+        // A snapshot for workflow nodes, which address a table by its file. The
+        // chat and the Data Explorer read the folder live instead.
+        importedTables = result.tables.map((t) => t.name);
+        tablePaths = Object.fromEntries(result.tables.map((t) => [t.name, t.path]));
+        const sheeted = result.tables.filter((t) => t.sheet);
+        tableSheets = sheeted.length ? Object.fromEntries(sheeted.map((t) => [t.name, t.sheet])) : null;
+        const { files, truncated } = result.summary || {};
+        if (!files) {
+          message.warning('No CSV, Excel, JSON, Parquet or Avro files in this folder yet. Files saved here later will show up.', 8);
+        } else {
+          message.success(`Added ${files} file${files === 1 ? '' : 's'} (${result.tables.length} table${result.tables.length === 1 ? '' : 's'}), including subfolders`);
+        }
+        if (truncated) message.warning('This folder is very large; only part of it is listed.', 8);
+        setUploadProgress(90);
+      } else if (['spreadsheet', 'parquet', 'avro', 'json'].includes(fileType)) {
         setUploadProgress(IMPORT_BAND_START);
 
         // Registration reports each table it describes back from the main
@@ -436,6 +488,7 @@ const LocalFileConnectionForm = ({
         fileType: fileType,
         fileInfo: {
           originalName: fileName,
+          isFolder: isFolder || undefined,
           // The file DuckDB reads — the user's own, whatever the format. Nothing
           // is converted: Excel and Avro are read through extensions that ship
           // with the app, so this is the path they picked (for a workbook, the
@@ -483,7 +536,8 @@ const LocalFileConnectionForm = ({
       json: 'JSON File',
       spreadsheet: 'CSV/Excel File',
       parquet: 'Parquet File',
-      avro: 'Avro File'
+      avro: 'Avro File',
+      folder: 'Folder'
     };
     return titles[fileType] || 'Local File';
   };
@@ -496,7 +550,8 @@ const LocalFileConnectionForm = ({
       json: <FileTextOutlined style={{ fontSize: 48, color: '#fa8c16' }} />,
       spreadsheet: <FileTextOutlined style={{ fontSize: 48, color: '#1890ff' }} />,
       parquet: <DbIcon Icon={ParquetIcon} bg="#9254de" />,
-      avro: <DbIcon Icon={AvroIcon} bg="#eb2f96" />
+      avro: <DbIcon Icon={AvroIcon} bg="#eb2f96" />,
+      folder: <FolderOpenOutlined style={{ fontSize: 48, color: '#13a8a8' }} />
     };
     return icons[fileType] || <DatabaseOutlined style={{ fontSize: 48, color: '#1890ff' }} />;
   };
@@ -509,7 +564,8 @@ const LocalFileConnectionForm = ({
       json: 'Add a JSON file — queried where it is, no import step',
       spreadsheet: 'Add a CSV or Excel file — queried where it is, no import step',
       parquet: 'Add a Parquet file — queried where it is, no import step',
-      avro: 'Add an Avro file — queried where it is, no import step'
+      avro: 'Add an Avro file — queried where it is, no import step',
+      folder: 'Add a folder — every CSV, Excel, JSON, Parquet and Avro file in it, including subfolders and files saved later'
     };
     return descriptions[fileType] || 'Select a file to use as a data source';
   };
@@ -522,7 +578,8 @@ const LocalFileConnectionForm = ({
       json: 'Click or drag a JSON file to this area',
       spreadsheet: 'Click or drag a CSV or Excel file to this area',
       parquet: 'Click or drag a Parquet file to this area',
-      avro: 'Click or drag an Avro file to this area'
+      avro: 'Click or drag an Avro file to this area',
+      folder: 'Click to choose a folder'
     };
     return texts[fileType] || 'Click or drag file to this area';
   };
@@ -539,7 +596,8 @@ const LocalFileConnectionForm = ({
       json: '.json',
       spreadsheet: '.csv,.xlsx,.xlsm',
       parquet: '.parquet',
-      avro: '.avro'
+      avro: '.avro',
+      folder: ''
     };
     return accepts[fileType] || '*';
   };
@@ -552,7 +610,8 @@ const LocalFileConnectionForm = ({
       json: 'JSON files (.json) - Arrays or single objects',
       spreadsheet: 'Excel (.xlsx, .xls) and CSV (.csv) files - Multi-sheet Excel files will create multiple tables',
       parquet: 'Parquet files (.parquet) - Columnar storage format',
-      avro: 'Avro files (.avro) - Row-based storage format'
+      avro: 'Avro files (.avro) - Row-based storage format',
+      folder: 'Each file (or each sheet of a workbook) becomes a table named after its path in the folder. Hidden folders, lock files and files that look like credentials are skipped.'
     };
     return helps[fileType] || 'Select a valid file';
   };
@@ -647,7 +706,9 @@ const LocalFileConnectionForm = ({
         </Form.Item>
 
         <Form.Item
-          label={editingConnection ? "Replace File (Optional)" : "Select File"}
+          label={isFolder
+            ? (editingConnection ? 'Replace Folder (Optional)' : 'Select Folder')
+            : (editingConnection ? 'Replace File (Optional)' : 'Select File')}
           required={!editingConnection}
         >
           {filePath && !uploading ? (

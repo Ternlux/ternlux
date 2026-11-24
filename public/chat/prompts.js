@@ -49,6 +49,11 @@ const MAX_QUERY_ROWS = 50;
 const MAX_FIELD_CHARS = 50000;
 // Tool calls the model may batch into one turn.
 const MAX_ACTIONS_PER_STEP = 5;
+// AI turns one question may take before it has to answer. The chat-app loop
+// (messaging/conversation.js) imports this; the in-app panel
+// (src/components/Chat/ChatAssistant.js) cannot import from public/, so it keeps
+// a copy that must equal this one, and sends it with every step.
+const MAX_STEPS_PER_QUESTION = 8;
 // Above this serialized size a workflow is reduced to an outline before it is
 // embedded in a prompt.
 const MAX_WORKFLOW_PROMPT_CHARS = 20000;
@@ -399,6 +404,47 @@ you can see how your previous answers were reached.
   guess at what it said, and never state a number, name, or row count as fact
   when the only place you saw it was a result that is no longer shown.`;
 
+/**
+ * When the main agent should stop gathering and answer. Without it the model
+ * had nothing telling it to stop: having found the records that answer the
+ * question, it went on opening unrelated connections "to be thorough" until
+ * the step loop ran out, and the user got the limit message instead of the
+ * records (reported by a tester on 1.2.0). Static text, so it does not disturb
+ * the provider's prompt cache; the per-step reminder is stepBudgetNote.
+ */
+const STOP_LOOKING_SECTION = `# When to stop looking and answer
+
+- Answer as soon as what you have found answers the question. Show the records
+  that answer it — their IDs, dates, and the file, tab or table they came from —
+  and stop. Do not keep searching other connections to be thorough.
+- Stay with the source the user named, or the one where you already found the
+  answer. Look in another source only when the current one cannot answer, and
+  say in one line why you are widening.
+- If part of the question needs a source you have not checked, answer what you
+  can and say what you would check next — do not check everything first.
+- Budget: one question gets at most ${MAX_STEPS_PER_QUESTION} turns of tool calls. You are
+  told when two turns are left; on the last one, only \`final_answer\` is useful,
+  and any other call is not run.`;
+
+/**
+ * The runtime's reminder as the step budget runs out, added as the newest turn.
+ * `stepsLeft` counts the turns still available INCLUDING this one. Returns null
+ * while there is room, so an ordinary turn's input is unchanged.
+ */
+function stepBudgetNote(stepsLeft, toolMode) {
+  const answer = toolMode ? 'call `final_answer`' : 'reply with { "thought", "finalAnswer" }';
+  if (stepsLeft === 1) {
+    return `[runtime] This is the LAST turn for this question. Answer now (${answer}) with what `
+      + 'you have found: show the records you found and where they came from, and say what you '
+      + 'did not get to check. Any other tool call this turn is not run.';
+  }
+  if (stepsLeft === 2) {
+    return '[runtime] Two turns left for this question. If what you have answers it, answer now; '
+      + `otherwise make this turn's calls the last lookups, because next turn you must ${answer}.`;
+  }
+  return null;
+}
+
 /** The read-only information tools, described once and shared by every agent. */
 const INFO_TOOLS_SECTION = `Information-gathering (use freely to confirm columns, sample data, etc.):
 - list_connections           → connections summary
@@ -463,6 +509,8 @@ ${isNewChat ? `${chatTitleSection(toolMode)}\n` : ''}
 When you batch actions, only batch tools whose results don't depend on each other
 (e.g. "list_workflows" + "list_connections" together). If action B depends on the
 result of action A, run A this turn and B next turn.
+
+${STOP_LOOKING_SECTION}
 
 # Tool catalogue
 
@@ -543,6 +591,24 @@ result of action A, run A this turn and B next turn.
          If the count is large, narrow the filter or project specific
          columns; don't bulk-pull rows the chat won't be able to read.
 
+- find_files { connection?, name?, format?, modified_after?, modified_before?, column?, limit? }
+       → files in the user's FOLDER and local-file connections, at any depth,
+         including files saved after the connection was added. Newest first.
+         Each match gives the table name run_query uses on that connection.
+         Use it FIRST when the user mentions a file, a period ("last week's
+         export") or a kind of data ("the vendor list", column: "email")
+         rather than opening connections one by one.
+- search_files { text, connection?, name?, format?, column?, modified_after?, limit? }
+       → rows INSIDE those files containing a value (case-insensitive), each
+         with connection › file › sheet › row. Use it to locate a record from a
+         detail the user remembers (a company, an ID, an email), then query the
+         file it found with run_query for the full answer. Narrow with name /
+         format / a date when it reports it stopped early.
+       • A folder connection's tables are named after each file's path inside
+         the folder ("sales/q3/invoices.csv" → sales_q3_invoices; a name that
+         would start with a digit gets "t_", so "2026/q3.csv" → t_2026_q3; a
+         workbook's sheet → <file>__<sheet>). find_files gives the exact name.
+         Query them with run_query on that connection.
 - http_request { url, method?, timeout? }
        → { status, statusText, headers, data }
        Fetch a URL. It takes a url and a method — NOTHING else. There is no
@@ -2369,6 +2435,9 @@ module.exports = {
   MAX_QUERY_ROWS,
   MAX_FIELD_CHARS,
   MAX_ACTIONS_PER_STEP,
+  MAX_STEPS_PER_QUESTION,
   MAX_WORKFLOW_PROMPT_CHARS,
   MAX_ROUTER_ROUNDS,
+  // Runtime notes the step loop adds as the budget runs out (chatAssistant.js).
+  stepBudgetNote,
 };

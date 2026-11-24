@@ -520,7 +520,7 @@ const ConnectionsTab = ({
     setFileQueue(rest);
     setEditingConnection(null);
     setDroppedFile(next);
-    setActiveDbType(detectFileType(next.name));
+    setActiveDbType(detectFileType(next));
   };
 
   const onDrop = (event) => {

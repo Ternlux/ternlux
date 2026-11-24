@@ -1002,6 +1002,22 @@ ipcMain.handle('db:count', async (_event, { collection, query = {} }) => {
 // db:read-local-collection — read from a local DuckDB or SQLite file
 ipcMain.handle('db:read-local-collection', async (_event, { filePath, limit = 100, storageType = 'duckdb', sqlPreview = null, tableName = null }) => {
   try {
+    // A folder connection: the table names a file (and sheet) inside the folder,
+    // resolved now so a file saved after the connection was made is readable.
+    if (storageType === 'duckdb' && filePath && require('./imports/folderCatalog').isFolder(filePath)) {
+      const t = require('./imports/folderCatalog').resolveTable(filePath, tableName);
+      const duck = require('./duckdb');
+      const result = await duck.readHead(t.path, limit, null, { sheet: t.sheet || null });
+      return {
+        success: true,
+        rows: result.rows,
+        rowCount: result.rowCount,
+        json: false,
+        tables: [t.name],
+        currentTable: t.name,
+        columns: result.columns,
+      };
+    }
     if (!filePath || !fs.existsSync(filePath)) {
       return {
         success: false,
@@ -1287,6 +1303,33 @@ ipcMain.handle('file:register-local', async (_event, {
   } catch (error) {
     console.error('Register local file error:', error);
     return { success: false, message: error.message || 'Failed to register file' };
+  }
+});
+
+/**
+ * file:register-folder — record a FOLDER as a data source.
+ *
+ * Every CSV, Excel, JSON, Parquet and Avro file under it, at any depth, is a
+ * table, and files saved there later become tables without re-adding anything
+ * (imports/folderCatalog.js walks the folder on each use). This only checks the
+ * folder and reports what is in it now; nothing is read or imported.
+ *
+ * Returns { success, root, summary, tables: [{ name, path, rel, sheet, format }] }
+ */
+ipcMain.handle('file:register-folder', async (_event, { folderPath }) => {
+  try {
+    const folders = require('./imports/folderCatalog');
+    if (!folders.isFolder(folderPath)) return { success: false, message: `Not a folder: ${folderPath}` };
+    const cat = folders.catalog(folderPath);
+    return {
+      success: true,
+      root: cat.root,
+      summary: folders.summarize(cat),
+      tables: cat.tables.map(({ name, path: p, rel, sheet, format }) => ({ name, path: p, rel, sheet, format })),
+    };
+  } catch (error) {
+    console.error('Register folder error:', error);
+    return { success: false, message: error.message || 'Failed to read folder' };
   }
 });
 
@@ -2895,6 +2938,8 @@ ipcMain.handle('chat:step', async (_event, {
   triggerPlanWorkflowBuild = null,
   targetNode = null,
   isNewChat = false,
+  step = null,
+  maxSteps = null,
 } = {}) => {
   try {
     const helpers = await buildSkillHelpers();
@@ -2911,6 +2956,10 @@ ipcMain.handle('chat:step', async (_event, {
       // Makes the main prompt ask for a chat title with this turn's answer; it
       // comes back as `chatTitle`. See chatTitleSection in chat/prompts.js.
       isNewChat,
+      // The renderer's step loop position, so the assistant can wrap up before
+      // the cap. An absent maxSteps keeps runStep's default (the shared cap).
+      step,
+      ...(Number.isInteger(maxSteps) && maxSteps > 0 ? { maxSteps } : {}),
       getDb,
       helpers,
     });
@@ -3698,6 +3747,8 @@ async function buildSkillHelpers(defaultDbPath = null) {
     if (!dbPath) return [];
     if (dbType === 'duckdb') {
       const duck = require('./duckdb');
+      // A folder connection: its catalog, walked fresh (lib/duckdb.js).
+      if (require('./imports/folderCatalog').isFolder(dbPath)) return lib.getTables({ dbPath });
       if (duck.isReadable(dbPath)) return listFileTables(dbPath);
       return await duck.tablesAt(dbPath);
     }

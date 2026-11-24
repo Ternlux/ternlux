@@ -12,7 +12,7 @@ const SECTIONS = [
   { key: 'vector',   title: 'Vector Databases',     desc: 'Embedding stores for AI workflows',              buttonText: 'Connect', tagText: 'Installed' },
 ];
 
-const NO_PLUGIN_REQUIRED = ['spreadsheet', 'json', 'duckdb', 'sqlite', 'lancedb', 'parquet', 'avro', 'generic'];
+const NO_PLUGIN_REQUIRED = ['spreadsheet', 'folder', 'json', 'duckdb', 'sqlite', 'lancedb', 'parquet', 'avro', 'generic'];
 
 // Inject hover/focus styles — inline styles can't express :hover.
 const STYLE_TAG_ID = 'cts-design-styles';

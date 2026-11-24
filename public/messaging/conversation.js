@@ -16,7 +16,8 @@
  * answer carries `workflowPlan`, and building it is a separate decision.
  */
 
-const MAX_STEPS = 8;
+// The same cap the in-app panel uses, and the one the prompt quotes to the model.
+const { MAX_STEPS_PER_QUESTION: MAX_STEPS } = require('../chat/prompts');
 
 // What a batched call held back behind a code approval says (chatAssistant.js),
 // and what it says once that approval is settled — same wording as the window.
@@ -151,6 +152,8 @@ function createConversationRunner({
             message, history, scratchpad, activeContext: null, provider: null,
             agentMode, workflowSession, triggerPlanWorkflowBuild, targetNode: null,
             isNewChat, getDb, helpers,
+            // Lets the assistant wrap up before the cap rather than hit it.
+            step: i + 1, maxSteps,
             // Tells the assistant it is answering in Telegram / Slack, so
             // questions about "the chat" are answered for that app.
             channel: source?.platform ? { platform: source.platform } : null,

@@ -776,7 +776,7 @@ const WorkflowEditor = ({
     const [next, ...rest] = remaining;
     setFileQueue(rest);
     setDroppedFile(next);
-    setActiveFileType(detectFileType(next.name));
+    setActiveFileType(detectFileType(next));
   }, []);
 
   const onDrop = useCallback(
