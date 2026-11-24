@@ -2344,6 +2344,16 @@ registerDatabaseIpc({
   listConnections: loadConnectionsFromDb,
 });
 
+// MCP server — a read-only data surface for AI clients outside the app.
+// Off until the user turns it on; see public/mcp.
+const mcpServer = require('./mcp').registerMcp({
+  ipcMain,
+  buildHelpers: () => buildSkillHelpers(),
+  readOnlyQuery: (helpers, args) => chatAssistant.runReadOnlyQuery(helpers, args),
+  getUserDataDir: () => app.getPath('userData'),
+  version: app.getVersion(),
+});
+
 /**
  * plugins:install — download and install a plugin from the backend server
  * Returns { success, message }
@@ -5844,6 +5854,9 @@ app.whenReady().then(async () => {
   // Load connector plugins
   pluginManager.loadPlugins();
 
+  // The MCP server needs the connectors loaded; it starts only if the user left it on.
+  await mcpServer.startIfEnabled();
+
   // Local models: the model store, and the in-app proxy that starts
   // llama-server only when a local model is used. Never blocks start-up.
   try {
@@ -5898,6 +5911,7 @@ app.on('before-quit', async (event) => {
   stopAllCronJobs();
   telegram.stop();
   slack.stop();
+  try { await mcpServer.stop(); } catch (_) { /* quitting anyway */ }
 
   // Stop any running local model servers.
   try { await localModelRuntime.shutdown(); } catch (_) { /* quitting anyway */ }

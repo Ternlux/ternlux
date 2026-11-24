@@ -7,7 +7,8 @@ import {
   CloseOutlined,
   SafetyOutlined,
   SendOutlined,
-  SlackOutlined
+  SlackOutlined,
+  ApiOutlined
 } from '@ant-design/icons';
 import ProviderSettings from './ProviderSettings';
 import ApiKeySetup from '../ApiKeySetup/ApiKeySetup';
@@ -15,6 +16,7 @@ import PrivacySettings from './PrivacySettings';
 import CommunityLink from '../ui_components/CommunityLink';
 import TelegramSettings from './TelegramSettings';
 import SlackSettings from './SlackSettings';
+import McpSettings from './McpSettings';
 import './Settings.css';
 
 const { Sider, Content } = Layout;
@@ -44,6 +46,11 @@ const Settings = ({ onClose, initialTab = 'account' }) => {
       label: 'Slack'
     },
     {
+      key: 'mcp',
+      icon: <ApiOutlined />,
+      label: 'MCP server'
+    },
+    {
       key: 'privacy',
       icon: <SafetyOutlined />,
       label: 'Privacy'
@@ -66,6 +73,8 @@ const Settings = ({ onClose, initialTab = 'account' }) => {
         return <TelegramSettings />;
       case 'slack':
         return <SlackSettings />;
+      case 'mcp':
+        return <McpSettings />;
       case 'privacy':
         return <PrivacySettings />;
       default:

@@ -54,6 +54,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
    *            | 'workflowHistory'
    */
   /**
+   * MCP server — read-only access to connections and local files for AI
+   * clients outside the app. Backed by public/mcp/. Off by default.
+   * Each call resolves { enabled, running, port, url, token, access, error }.
+   */
+  mcp: {
+    status: () => ipcRenderer.invoke('mcp:status'),
+    setEnabled: (enabled) => ipcRenderer.invoke('mcp:set-enabled', { enabled }),
+    rotateToken: () => ipcRenderer.invoke('mcp:rotate-token'),
+    /** 'schema' | 'data' — what an outside client may reach. */
+    setAccess: (access) => ipcRenderer.invoke('mcp:set-access', { access }),
+  },
+
+  /**
    * Data Explorer. Every database interaction the explorer performs, plus its
    * persistent query notepad. Backed by public/database/.
    */

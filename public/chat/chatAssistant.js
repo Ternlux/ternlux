@@ -4328,7 +4328,14 @@ async function runStep({
   };
 }
 
+/**
+ * run_query's read-only guard, for callers outside the chat loop (the MCP
+ * server). Same classification, same refusal of anything that writes.
+ */
+const runReadOnlyQuery = (helpers, args, provider = null) => SHARED_TOOLS.run_query({ helpers, provider }, args || {});
+
 module.exports = {
+  runReadOnlyQuery,
   runStep,
   runApprovedJavascript,
   discardPendingJavascript,

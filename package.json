@@ -97,6 +97,7 @@
       "!build/imports/**",
       "!build/joins/**",
       "!build/lib/**",
+      "!build/mcp/**",
       "!build/messaging/**",
       "!build/slack/**",
       "!build/telegram/**",

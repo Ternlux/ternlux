@@ -53,6 +53,7 @@ anywhere except to the service the connection actually targets.
 | [Chat apps](chat-apps/README.md) | Using the assistant from Telegram or Slack: setup, commands, approvals, files |
 | [Chat prompts](chat-prompts/README.md) | The templates that turn a description into a concrete operation |
 | [Triggers](triggers/README.md) | Scheduled and file-based automation |
+| [MCP server](mcp/README.md) | Letting AI tools on this computer use your connections and local files |
 
 ## What Ternlux can do
 

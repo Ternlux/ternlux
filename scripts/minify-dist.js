@@ -29,6 +29,7 @@ const PUBLIC_ENTRIES = [
   'imports',
   'joins',
   'lib',
+  'mcp',
   'messaging',
   'NodeExecution',
   'slack',
