@@ -13,10 +13,16 @@
  *            names, dates and column names — no rows)
  *   data     + run_query with read-only SQL on any connection, and
  *            search_files (rows inside local files)
+ *   code     + run_javascript, the client's own JavaScript
  *
  * Nothing here writes. run_query goes through the chat's read-only guard
  * (`readOnlyQuery`), so a statement that changes data is refused whatever the
  * access level.
+ *
+ * At `code`, every run_javascript call waits for the user to read the code
+ * and click Run in Ternlux (./approvals.js). The code's
+ * ctx.runQuery is read-only, but the code itself runs in the app, so the
+ * approval is the real gate.
  */
 
 const fs = require('fs');
@@ -24,14 +30,17 @@ const path = require('path');
 const crypto = require('crypto');
 const { createMcpServer } = require('./server');
 const fileTools = require('../chat/fileTools');
+const { createApprovals } = require('./approvals');
 
 const SETTINGS_FILE = 'ternlux-mcp.json';
 const DEFAULT_PORT = 4319;
-const ACCESS_LEVELS = ['schema', 'data'];
+// Ordered narrowest first; each level includes everything before it.
+const ACCESS_LEVELS = ['schema', 'data', 'code'];
 const DEFAULT_ACCESS = 'schema';
 
 let running = null; // { server, port }
-let deps = null; // { buildHelpers, readOnlyQuery, getUserDataDir, version }
+let deps = null; // { buildHelpers, readOnlyQuery, lookup, runCode, approvals, getUserDataDir, version }
+let lastClient = ''; // the name the last connecting app gave, for the approval card
 
 const settingsPath = () => path.join(deps.getUserDataDir(), SETTINGS_FILE);
 const newToken = () => crypto.randomBytes(32).toString('base64url');
@@ -49,6 +58,9 @@ function readSettings() {
   };
 }
 
+/** Does the current access level include `level`? */
+const allows = (level, access = readSettings().access) => ACCESS_LEVELS.indexOf(access) >= ACCESS_LEVELS.indexOf(level);
+
 function writeSettings(settings) {
   // The token is a credential for this machine's databases: owner-only file.
   fs.writeFileSync(settingsPath(), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
@@ -64,6 +76,40 @@ const FILE_FILTERS = {
   modified_before: { type: 'string', description: 'ISO date.' },
 };
 
+const RUN_QUERY_DESCRIPTION = [
+  'Read rows from a saved connection. READ-ONLY: SQL SELECT / WITH…SELECT / SHOW / EXPLAIN / DESCRIBE, MongoDB',
+  'find / count / aggregate (no $out or $merge), vector count / list / fetch. Anything that changes data is refused;',
+  'changes only happen when a workflow built in Ternlux runs. Max 50 rows per call — add a LIMIT too. Before a broad',
+  'query, run a count first and narrow the filter if it is large. The query by connection type:',
+  '• SQL databases and local files (DuckDB): a SQL string in that database\'s dialect. For a folder or file connection,',
+  '  use the table name find_files or get_tables returned — not the connection name.',
+  '• MongoDB: a JSON object. {"collection":"orders","filter":{"status":"paid"},"sort":{"createdAt":-1},',
+  '  "projection":{"total":1},"limit":20} finds;',
+  '  {"collection":"orders","operation":"count","filter":{}} counts;',
+  '  {"collection":"orders","operation":"aggregate","pipeline":[{"$group":{"_id":"$status","n":{"$sum":1}}}]}',
+  '  aggregates. Not shell syntax like db.orders.find().',
+  '• Google Sheets: {"spreadsheet":"<id or link>","tab":"<tab>","sql":"SELECT … FROM sheet"} — full SQL over every row',
+  '  of a local copy, the tab being the table `sheet`. get_tables lists spreadsheets; omit "tab" to list tabs, "sql"',
+  '  for the first rows. If the result has `freshness`, say in one line where it came from and how fresh it is',
+  '  ("From Leads, edited 10:42, read 2 min ago"); if `stale`, say the sheet was unreachable and rows may be old.',
+  '• LanceDB: {"operation":"count","tableName":"<t>"} (optional "filter": a SQL where-clause), or',
+  '  {"operation":"list","tableName":"<t>","limit":20} for rows.',
+  '• Pinecone: {"operation":"count","indexName":"<i>","namespace":"<ns>"}, {"operation":"list","indexName","namespace",',
+  '  "limit"} to show records, {"operation":"fetch","indexName","namespace","ids":[…]}. "query" needs a vector.',
+].join('\n');
+
+/** Workflows can hold a sample row per node; without data access, leave rows out. */
+function withoutSampleRows(value) {
+  if (Array.isArray(value)) return value.map(withoutSampleRows);
+  if (!value || typeof value !== 'object') return value;
+  const out = {};
+  for (const [key, v] of Object.entries(value)) {
+    if (key === 'sampleData' || key === 'sampleRows') continue;
+    out[key] = withoutSampleRows(v);
+  }
+  return out;
+}
+
 /** Every tool, tagged with the lowest access level that includes it. */
 function allTools() {
   const helpers = () => deps.buildHelpers();
@@ -73,8 +119,10 @@ function allTools() {
     {
       level: 'schema',
       name: 'list_connections',
-      description: 'The connections saved in Ternlux: name, id and type. No credentials. A folder connection is a '
-        + 'directory whose CSV, Excel, JSON, Parquet and Avro files (at any depth) are its tables.',
+      description: 'The connections saved in Ternlux: id, name, dbType, category and type. No credentials. Call this '
+        + 'first. A folder connection is a directory whose CSV, Excel, JSON, Parquet and Avro files (at any depth, '
+        + 'including files added later) are its tables. The table name is NOT the connection name: call get_tables '
+        + '(or find_files for local files) before querying rather than guessing.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       run: async () => (await helpers()).connections.map((c) => ({
         id: idOf(c),
@@ -88,14 +136,17 @@ function allTools() {
     {
       level: 'schema',
       name: 'get_tables',
-      description: 'List the tables (or collections) of a connection.',
+      description: 'List the tables (or collections) of a saved connection. For a local file the table is often '
+        + 'not the connection name (a connection "orders" may hold "orders_Sheet1"); use the exact name returned. '
+        + 'For Google Sheets it lists the account\'s spreadsheets (id and name).',
       inputSchema: { type: 'object', properties: { connection: connectionArg }, required: ['connection'], additionalProperties: false },
       run: async (args) => (await helpers()).getTables(args.connection),
     },
     {
       level: 'schema',
       name: 'get_columns',
-      description: 'List the columns of a table, with their types.',
+      description: 'List the columns of a table, with their types. Use the table name from get_tables or '
+        + 'find_files.',
       inputSchema: {
         type: 'object',
         properties: { connection: connectionArg, table: { type: 'string' }, schema: { type: 'string' } },
@@ -107,9 +158,13 @@ function allTools() {
     {
       level: 'schema',
       name: 'find_files',
-      description: 'Find files in the user\'s folder and file connections, including nested subfolders, by path, '
-        + 'format, modified date or column name. Returns connection, table (the name run_query uses), file, sheet, '
-        + 'size and modified date, newest first. Reads no rows.',
+      description: 'Find files in the user\'s folder and local-file connections, at any depth, including files saved '
+        + 'after the connection was added — by path, format, modified date or column name. Newest first; reads no '
+        + 'rows. Use it FIRST when the user mentions a file, a period ("last week\'s export") or a kind of data '
+        + '("the vendor list", column: "email") instead of opening connections one by one. Each match gives the '
+        + 'table name get_columns and run_query use on that connection. A folder\'s tables are named after each '
+        + 'file\'s path inside it ("sales/q3/invoices.csv" → sales_q3_invoices; a name starting with a digit gets '
+        + '"t_"; a workbook sheet is <file>__<sheet>).',
       inputSchema: {
         type: 'object',
         properties: {
@@ -119,14 +174,26 @@ function allTools() {
         },
         additionalProperties: false,
       },
-      run: async (args) => fileTools.findFiles((await helpers()).connections, args),
+      run: async (args) => {
+        const found = await fileTools.findFiles((await helpers()).connections, args);
+        // The shared hint points at run_query / search_files; without data
+        // access those tools are not offered, so point at get_columns instead.
+        if (found && found.hint && !allows('data')) {
+          found.hint = 'See a file\'s columns with get_columns on its connection and table. Reading rows needs data '
+            + 'access, which the user can allow in Ternlux \u2192 Settings \u2192 MCP server.';
+        }
+        return found;
+      },
     },
     {
       level: 'data',
       name: 'search_files',
       description: 'Search inside the user\'s local files (CSV, Excel, JSON, Parquet, Avro) for rows containing a '
-        + 'value, case-insensitive. Each match names connection › file › sheet › row and includes the row. Bounded; '
-        + 'says when it stopped early.',
+        + 'value, case-insensitive. Each match names connection › file › sheet › row and includes the row. Use it to '
+        + 'locate a record from a detail the user remembers (a company, an ID, an email), then query that file with '
+        + 'run_query for the full answer. Bounded: narrow with name / format / a date when it says it stopped early. '
+        + 'If it returns `unreadable` files, tell the user and name them — the value may be in a file that could not '
+        + 'be read, so "not found" is not the whole answer.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -143,32 +210,191 @@ function allTools() {
     {
       level: 'data',
       name: 'run_query',
-      description: 'Run read-only SQL on a connection, in that connection\'s own dialect (include a LIMIT). '
-        + 'Statements that change data are refused. For a folder connection, name the table find_files returned.',
+      description: RUN_QUERY_DESCRIPTION,
       inputSchema: {
         type: 'object',
         properties: {
           connection: connectionArg,
-          query: { type: 'string', description: 'Read-only SQL.' },
+          query: {
+            type: 'string',
+            description: 'SQL text for SQL databases and local files; a JSON object (as text) for MongoDB, Google '
+              + 'Sheets, LanceDB and Pinecone — see the tool description.',
+          },
           limit: { type: 'number' },
         },
         required: ['connection', 'query'],
         additionalProperties: false,
       },
       run: async (args) => {
-        if (readSettings().access !== 'data') {
+        if (!allows('data')) {
           throw new Error('Reading data is not allowed at this access level. The user can allow it in Ternlux → Settings → MCP server.');
         }
         return deps.readOnlyQuery(await helpers(), args);
       },
+    },
+    ...lookupTools(helpers),
+  ];
+}
+
+/**
+ * Workflows, run history, docs and connection details — the chat's own
+ * read-only lookups (deps.lookup). Nothing here writes or runs anything.
+ */
+function lookupTools(helpers) {
+  const look = (name) => async (args) => {
+    const result = await deps.lookup(name, await helpers(), args || {});
+    return allows('data') ? result : withoutSampleRows(result);
+  };
+  const obj = (properties = {}, required = []) => ({
+    type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false,
+  });
+  return [
+    {
+      level: 'schema',
+      name: 'list_docs',
+      description: 'The Ternlux documentation index: how nodes, connectors, triggers, the chat and the app work, and '
+        + 'how to set up each vendor connection. Read the matching doc with read_doc before answering a how-to '
+        + 'question about Ternlux; don\'t answer from memory.',
+      inputSchema: obj(),
+      run: look('list_docs'),
+    },
+    {
+      level: 'schema',
+      name: 'read_doc',
+      description: 'Read one Ternlux documentation file by the path list_docs gives (e.g. "nodes/join.md"). For setting '
+        + 'up a vendor API connection (GitHub, HubSpot, Stripe, Shopify…) read plugins/connectors/api-presets/'
+        + '<service>.md; for an OAuth connector (Salesforce, Google Ads, Meta Ads…) read '
+        + 'plugins/connectors/oauth-connectors/<id>.md, and give its steps.',
+      inputSchema: obj({ path: { type: 'string', description: 'Path relative to the docs root.' } }, ['path']),
+      run: look('read_doc'),
+    },
+    {
+      level: 'schema',
+      name: 'list_workflows',
+      description: 'Every saved workflow (pipeline): id, name, type, node count and last run.',
+      inputSchema: obj(),
+      run: look('list_workflows'),
+    },
+    {
+      level: 'schema',
+      name: 'get_workflow',
+      description: 'One workflow\'s nodes and edges, slimmed. A large workflow comes back as an outline — each node\'s '
+        + 'id, type and a one-line description, with `_trimmed: true`; then call get_workflow_nodes for the nodes '
+        + 'that matter.',
+      inputSchema: obj({ id: { type: 'string', description: 'Workflow id, from list_workflows.' } }, ['id']),
+      run: look('get_workflow'),
+    },
+    {
+      level: 'schema',
+      name: 'get_workflow_nodes',
+      description: 'Full config (code, settings, schemas) of specific nodes of one workflow. Use after a trimmed '
+        + 'get_workflow; pass only the node ids you need.',
+      inputSchema: obj({
+        workflowId: { type: 'string' },
+        nodeIds: { type: 'array', items: { type: 'string' } },
+      }, ['workflowId', 'nodeIds']),
+      run: look('get_workflow_nodes'),
+    },
+    {
+      level: 'schema',
+      name: 'get_connection',
+      description: 'Details of one saved connection, by id or name: type, host, database, file path and, for an API '
+        + 'connection, the base URL and the NAMES of its saved keys. Secret values are never included.',
+      inputSchema: obj({ id: { type: 'string', description: 'Connection id or name.' } }, ['id']),
+      run: look('get_connection'),
+    },
+    {
+      level: 'schema',
+      name: 'list_executions',
+      description: 'Recent workflow runs, newest first: status, duration, what started it, and the error if one '
+        + 'failed. Use to answer "did it run?" / "why did it fail?", then get_execution for the logs.',
+      inputSchema: obj({
+        limit: { type: 'number', description: 'Default 20, max 50.' },
+        workflowId: { type: 'string', description: 'Only this workflow.' },
+      }),
+      run: look('list_executions'),
+    },
+    {
+      level: 'data',
+      name: 'get_execution',
+      description: 'One run in full, including each node\'s logs, row counts and errors. Logs can contain rows, so this '
+        + 'needs data access.',
+      inputSchema: obj({ id: { type: 'string', description: 'Execution id, from list_executions.' } }, ['id']),
+      run: look('get_execution'),
     },
   ];
 }
 
 /** The tools the current access level allows. */
 function toolsNow() {
-  const rank = ACCESS_LEVELS.indexOf(readSettings().access);
-  return allTools().filter((tool) => ACCESS_LEVELS.indexOf(tool.level) <= rank);
+  const access = readSettings().access;
+  return [...allTools(), codeTool()].filter((tool) => allows(tool.level, access));
+}
+
+const CODE_DESCRIPTION = [
+  'Run your own JavaScript in Ternlux, for what run_query alone can\'t do: combining several connections, calling',
+  'a saved API connection with its credentials, reshaping or computing over rows. Nothing is saved.',
+  '',
+  'THE USER APPROVES EVERY RUN: Ternlux shows them your code and `explanation`, and it runs only if they click',
+  'Run (they have 5 minutes). Write `explanation` as one or two plain sentences on what the code reads and',
+  'does. If they decline, don\'t resend the same code — ask what they want instead. Keep the code short and',
+  'readable; they have to understand it.',
+  '',
+  '`code` is ONE async function, with no imports:',
+  '  async function transform(records, ctx) { … return rows; }   // rows: an array of objects',
+  '`records` is []. Return at most what the user needs; the first 50 rows come back to you.',
+  '',
+  'ctx (all async unless noted):',
+  '- ctx.connections (array, not async): [{ id, name, dbType, dbCategory }]',
+  '- ctx.runQuery(connection, query) → rows. READ-ONLY: same query rules and formats as run_query (SQL text;',
+  '  MongoDB / Google Sheets / vector JSON objects). Writes are refused. `connection` is a saved name or id.',
+  '- ctx.getTables(connection), ctx.getColumns(connection, table, schema?)',
+  '- ctx.apiCredentials(connection) → { baseUrl, params } for a saved API connection; `params` is keyed by the',
+  '  EXACT key names the user saved (get_connection lists them as dbConfig.apiParamKeys). Values are decrypted',
+  '  only while the code runs. Never put a literal key in the code, and never log or return a credential —',
+  '  values are scrubbed from the result anyway.',
+  '    const { baseUrl, params } = await ctx.apiCredentials(\'fixer trading API\');',
+  '    const res = await ctx.axios.get(baseUrl + \'api/latest\', { params: { access_key: params[\'api key\'] } });',
+  '- ctx.axios: the axios module for HTTP. Leave gaps between calls; don\'t loop over an API.',
+  '- ctx.askAi(prompt, opts?) / ctx.vectorize(texts): use the user\'s own AI provider — they fail if none is set',
+  '  up in Ternlux, and they cost the user money; avoid them unless asked.',
+  '- ctx.log(...args)',
+  'Let a failed call throw; don\'t return rows of nulls for something that failed.',
+].join('\n');
+
+/** run_javascript — only at the "code" level, and every run is approved by the user. */
+function codeTool() {
+  const helpers = () => deps.buildHelpers();
+  return {
+    level: 'code',
+    name: 'run_javascript',
+    description: CODE_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        code: { type: 'string', description: 'async function transform(records, ctx) { … return rows; }' },
+        explanation: { type: 'string', description: 'What the code reads and does, in one or two plain sentences, for the user approving it.' },
+      },
+      required: ['code', 'explanation'],
+      additionalProperties: false,
+    },
+    run: async (args) => {
+      if (!allows('code')) {
+        throw new Error('Running code is not allowed at this access level. The user can allow it in Ternlux \u2192 Settings \u2192 MCP server.');
+      }
+      const code = String(args.code || '').trim();
+      if (!/^async\s+function\b|^async\s*\(/.test(code)) {
+        throw new Error('code must be one async function: async function transform(records, ctx) { … return rows; }');
+      }
+      const verdict = await deps.approvals.request({ code, explanation: args.explanation, client: lastClient });
+      if (verdict === 'declined') throw new Error('The user declined to run this code. Ask them what they want instead of sending it again.');
+      if (verdict === 'timeout') throw new Error('The user did not approve the code within 5 minutes, so it did not run.');
+      if (verdict === 'unavailable') throw new Error('Ternlux has no open window to ask the user in, so the code did not run. Ask them to open Ternlux.');
+      if (verdict === 'busy') throw new Error('Several runs are already waiting for the user\'s approval. Wait for those first.');
+      if (verdict !== 'approved') throw new Error('The code was not approved, so it did not run.');
+      return deps.runCode(await helpers(), code);
+    },
+  };
 }
 
 async function stop() {
@@ -185,6 +411,7 @@ async function start() {
     getTools: toolsNow,
     getToken: () => readSettings().token,
     version: deps.version,
+    onInitialize: (info) => { lastClient = String(info.title || info.name || '').slice(0, 80); },
   });
   const port = await server.listen(settings.port);
   running = { server, port };
@@ -220,12 +447,19 @@ async function setEnabled(enabled) {
 function setAccess(access) {
   if (!ACCESS_LEVELS.includes(access)) return status(`Unknown access level "${access}".`);
   writeSettings({ ...readSettings(), access });
+  // Leaving the code level refuses anything still waiting for approval.
+  if (access !== 'code' && deps.approvals) deps.approvals.declineAll();
+  // Apps holding an event stream re-read their tool list now; others see the
+  // change on their next connect.
+  if (running) running.server.notifyToolsChanged();
   return status();
 }
 
 /** Replace the token; every client has to be given the new one. */
 function rotateToken() {
   writeSettings({ ...readSettings(), token: newToken() });
+  // A stream opened with the old token must not keep listening.
+  if (running) running.server.closeStreams();
   return status();
 }
 
@@ -236,17 +470,24 @@ function rotateToken() {
  * @param {object}   options.ipcMain
  * @param {function} options.buildHelpers    () => the main-process helper bundle
  * @param {function} options.readOnlyQuery   (helpers, { connection, query, limit }) => rows; must refuse writes
+ * @param {function} options.lookup          (name, helpers, args) => one of the chat's read-only lookups
+ * @param {function} options.runCode         (helpers, code) => result of running approved client code
+ * @param {function} options.send            (channel, payload) => windows reached, for approval cards
+ * @param {function} [options.alert]         (request) => void, to get the user's attention
  * @param {function} options.getUserDataDir
  * @param {string}   options.version
  */
-function registerMcp({ ipcMain, buildHelpers, readOnlyQuery, getUserDataDir, version }) {
-  deps = { buildHelpers, readOnlyQuery, getUserDataDir, version };
+function registerMcp({ ipcMain, buildHelpers, readOnlyQuery, lookup, runCode, send, alert, getUserDataDir, version }) {
+  const approvals = createApprovals({ send, alert });
+  deps = { buildHelpers, readOnlyQuery, lookup, runCode, approvals, getUserDataDir, version };
   // Settle the token once, so the one shown to the user is the one that is checked.
   if (!fs.existsSync(settingsPath())) writeSettings(readSettings());
   ipcMain.handle('mcp:status', async () => status());
   ipcMain.handle('mcp:set-enabled', async (_event, { enabled } = {}) => setEnabled(enabled));
   ipcMain.handle('mcp:set-access', async (_event, { access } = {}) => setAccess(access));
   ipcMain.handle('mcp:rotate-token', async () => rotateToken());
+  ipcMain.handle('mcp:approval-pending', async () => approvals.pending());
+  ipcMain.handle('mcp:approval-response', async (_event, { id, approved } = {}) => approvals.respond(id, approved));
   return {
     /** Start it if the user left it on. Never throws: a port clash must not stop the app launching. */
     startIfEnabled: async () => {
@@ -260,5 +501,5 @@ function registerMcp({ ipcMain, buildHelpers, readOnlyQuery, getUserDataDir, ver
 module.exports = {
   registerMcp,
   ACCESS_LEVELS,
-  _test: { allTools, toolsNow, readSettings, setDeps: (d) => { deps = d; } },
+  _test: { allTools, toolsNow, readSettings, setAccess, setDeps: (d) => { deps = d; } },
 };

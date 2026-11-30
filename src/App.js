@@ -6,6 +6,7 @@ import ExecutionMonitor from './components/Workflows/ExecutionMonitor';
 import ApiKeySetup from './components/ApiKeySetup/ApiKeySetup';
 import TermsAndConditions, { TERMS_VERSION } from './components/TermsAndConditions/TermsAndConditions';
 import Settings from './components/Settings/Settings';
+import McpCodeApproval from './components/Settings/McpCodeApproval';
 import { hasAnyApiKey } from './utils/apiKeyStorage';
 import './App.css';
 
@@ -106,6 +107,8 @@ function App() {
           rather than inside Workflows so a CRON or file-watcher run shows up
           whatever tab is open. */}
       <ExecutionMonitor />
+      {/* "Run this code?" for an AI app connected over MCP — over any screen. */}
+      <McpCodeApproval />
     </div>
     // <div className="app">
     //   <nav className="app-nav">

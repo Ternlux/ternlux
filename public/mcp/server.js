@@ -20,8 +20,11 @@
  * writes. A client gets rows and schemas, never secrets.
  *
  * Transport is MCP's Streamable HTTP, answered as plain JSON: one POST, one
- * JSON-RPC reply. That is the whole protocol this needs, so it is written
- * here directly rather than pulling in an SDK.
+ * JSON-RPC reply. A client may also hold a GET open as an event stream; the
+ * only thing ever sent on it is notifications/tools/list_changed, when the
+ * user changes the access level, so connected apps pick up the new tool list
+ * without reconnecting. That is the whole protocol this needs, so it is
+ * written here directly rather than pulling in an SDK.
  *
  * It is a door into the user's databases, so:
  *   - OFF by default; the user turns it on in Settings → MCP server.
@@ -36,6 +39,7 @@ const crypto = require('crypto');
 
 const PROTOCOL_VERSION = '2025-03-26';
 const MAX_BODY_BYTES = 1024 * 1024;
+const KEEPALIVE_MS = 25 * 1000;
 
 const rpcResult = (id, result) => ({ jsonrpc: '2.0', id, result });
 const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id === undefined ? null : id, error: { code, message } });
@@ -58,15 +62,43 @@ const isLocalOrigin = (origin) => {
 };
 
 /**
+ * What the client is told at connect time, naming only the tools it actually
+ * has: at the schema level there is no run_query or search_files to point at.
+ */
+function instructionsFor(names) {
+  const has = (name) => names.includes(name);
+  const parts = ['Read-only access to the connections saved in Ternlux. Call list_connections first.'];
+  if (has('find_files')) {
+    parts.push(has('search_files')
+      ? 'For local files, find_files and search_files cover folder and file connections, including nested folders;'
+        + ' query a file with run_query on its connection, naming the table find_files returned.'
+      : 'For local files, find_files lists the files in folder and file connections, including nested folders;'
+        + ' get_columns on its connection and table shows a file\'s columns.');
+  }
+  if (has('list_workflows')) {
+    parts.push('list_workflows, get_workflow and list_executions show the user\'s workflows and their runs;'
+      + ' list_docs and read_doc explain how Ternlux works — read them for how-to questions.');
+  }
+  if (!has('run_query')) {
+    parts.push('This access level shows names and columns only, not rows. If the user wants data read, tell them'
+      + ' to allow it in Ternlux \u2192 Settings \u2192 MCP server.');
+  }
+  return parts.join(' ');
+}
+
+/**
  * @param {object}   options
  * @param {Array<{ name, description, inputSchema, run: (args) => Promise<any> }>} [options.tools]
  * @param {function} [options.getTools] () => the tools available right now (instead of `tools`)
  * @param {function} options.getToken   () => the current bearer token
  * @param {string}   options.version
+ * @param {function} [options.onInitialize] (clientInfo) => void, on each initialize
  */
-function createMcpServer({ tools, getTools, getToken, version = '0.0.0' }) {
+function createMcpServer({ tools, getTools, getToken, version = '0.0.0', onInitialize = () => {} }) {
   // `getTools` is read per request, so changing the access level takes effect at once.
   const current = () => (getTools ? getTools() : tools);
+  // Open GET event streams, one per connected client that asked for one.
+  const streams = new Set();
 
   async function handleRpc(message) {
     const available = current();
@@ -76,13 +108,13 @@ function createMcpServer({ tools, getTools, getToken, version = '0.0.0' }) {
     if (typeof method !== 'string') return rpcError(id, -32600, 'Invalid request');
 
     if (method === 'initialize') {
+      // Who connected ("claude-code", "cursor"…), so an approval can name it.
+      try { onInitialize((params && params.clientInfo) || {}); } catch (_) { /* informational */ }
       return rpcResult(id, {
         protocolVersion: (params && params.protocolVersion) || PROTOCOL_VERSION,
-        capabilities: { tools: {} },
+        capabilities: { tools: { listChanged: true } },
         serverInfo: { name: 'ternlux', version },
-        instructions: 'Read-only access to the connections saved in Ternlux. Call list_connections first. '
-          + 'For local files, find_files and search_files cover folder and file connections, including nested folders; '
-          + 'query a file with run_query on its connection, naming the table find_files returned.',
+        instructions: instructionsFor(available.map((tool) => tool.name)),
       });
     }
     if (method.startsWith('notifications/')) return null;
@@ -120,8 +152,20 @@ function createMcpServer({ tools, getTools, getToken, version = '0.0.0' }) {
       res.setHeader('WWW-Authenticate', 'Bearer');
       return send(401, rpcError(null, -32001, 'Missing or wrong token'));
     }
-    // No server-initiated stream is offered, which the spec answers with 405.
-    if (req.method !== 'POST') return send(405, rpcError(null, -32000, 'Use POST'));
+    if (req.method === 'GET') {
+      if (!String(req.headers.accept || '').includes('text/event-stream')) {
+        return send(405, rpcError(null, -32000, 'GET needs Accept: text/event-stream'));
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+      res.write(': connected\n\n');
+      // A comment now and then keeps idle connections from being dropped.
+      const keepalive = setInterval(() => res.write(': keepalive\n\n'), KEEPALIVE_MS);
+      const stream = { res, keepalive };
+      streams.add(stream);
+      req.on('close', () => { clearInterval(keepalive); streams.delete(stream); });
+      return undefined;
+    }
+    if (req.method !== 'POST') return send(405, rpcError(null, -32000, 'Use POST or GET'));
 
     let size = 0;
     const chunks = [];
@@ -160,7 +204,22 @@ function createMcpServer({ tools, getTools, getToken, version = '0.0.0' }) {
         resolve(server.address().port);
       });
     }),
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    /** Tell every connected client to fetch tools/list again. */
+    notifyToolsChanged: () => {
+      const frame = `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n\n`;
+      for (const { res } of streams) res.write(frame);
+      return streams.size;
+    },
+    /** Drop every open stream, e.g. when the token changes. */
+    closeStreams: () => {
+      for (const { res, keepalive } of streams) { clearInterval(keepalive); res.end(); }
+      streams.clear();
+    },
+    close: () => new Promise((resolve) => {
+      for (const { res, keepalive } of streams) { clearInterval(keepalive); res.end(); }
+      streams.clear();
+      server.close(() => resolve());
+    }),
   };
 }
 

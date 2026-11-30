@@ -4316,8 +4316,42 @@ async function runStep({
  */
 const runReadOnlyQuery = (helpers, args, provider = null) => SHARED_TOOLS.run_query({ helpers, provider }, args || {});
 
+/**
+ * The chat's read-only lookups, for the MCP server: the same handlers the
+ * assistant calls, so workflows, executions, docs and connection metadata come
+ * back exactly as the chat sees them (slimmed, secrets stripped).
+ */
+const MCP_LOOKUPS = new Set([
+  'list_docs', 'read_doc', 'list_workflows', 'get_workflow', 'get_workflow_nodes',
+  'get_connection', 'list_executions', 'get_execution',
+]);
+const runLookup = (name, { helpers, getDb }, args) => {
+  if (!MCP_LOOKUPS.has(name)) throw new Error(`Not a read-only lookup: ${name}`);
+  return SHARED_TOOLS[name]({ helpers, getDb, docIndex: listDocFiles() }, args || {});
+};
+
+/**
+ * Run JavaScript an MCP client wrote, after the user approved it in the app
+ * (public/mcp/approvals.js). Same runner and the same read-only ctx.runQuery
+ * as an approved chat run; credential values are scrubbed from the rows.
+ */
+async function runMcpCode(helpers, code) {
+  const skill = helpers?.pluginManager?.getSkill?.('javascript-executor');
+  if (!skill || typeof skill.runTransformFunction !== 'function') {
+    throw new Error('javascript-executor skill is not available');
+  }
+  const output = await skill.runTransformFunction({
+    transformFunction: code,
+    records: [],
+    helpers: readOnlyHelpers(helpers, null),
+  });
+  return { ran: true, recordCount: output.length, rows: output.slice(0, MAX_QUERY_ROWS) };
+}
+
 module.exports = {
   runReadOnlyQuery,
+  runLookup,
+  runMcpCode,
   runStep,
   runApprovedJavascript,
   discardPendingJavascript,

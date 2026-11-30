@@ -2361,6 +2361,31 @@ const mcpServer = require('./mcp').registerMcp({
   ipcMain,
   buildHelpers: () => buildSkillHelpers(),
   readOnlyQuery: (helpers, args) => chatAssistant.runReadOnlyQuery(helpers, args),
+  lookup: (name, helpers, args) => chatAssistant.runLookup(name, { helpers, getDb }, args),
+  runCode: (helpers, code) => chatAssistant.runMcpCode(helpers, code),
+  // Approval cards for an outside app's code. Returns how many windows it reached:
+  // with none open there is nobody to ask, and the run is refused.
+  send: (channel, payload) => {
+    let reached = 0;
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (w.isDestroyed()) continue;
+      try { w.webContents.send(channel, payload); reached += 1; } catch (_) { /* closing */ }
+    }
+    return reached;
+  },
+  // The app is often in the background when an AI app asks: bring the request to the user.
+  alert: (req) => {
+    const who = req.client || 'An AI app';
+    const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
+    if (win && win.isFocused()) return;
+    if (win) win.flashFrame(true);
+    if (process.platform === 'darwin' && app.dock) app.dock.bounce('critical');
+    if (Notification.isSupported()) {
+      const note = new Notification({ title: 'Ternlux: approve code?', body: `${who} wants to run code. Open Ternlux to review it.` });
+      note.on('click', () => { if (win) { win.show(); win.focus(); } });
+      note.show();
+    }
+  },
   getUserDataDir: () => app.getPath('userData'),
   version: app.getVersion(),
 });

@@ -41,7 +41,7 @@ test('MCP server: protocol, tools, and who is let in', async () => {
     const init = await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } });
     assert.strictEqual(init.result.serverInfo.name, 'ternlux');
     assert.strictEqual(init.result.serverInfo.version, '9.9.9');
-    assert.deepStrictEqual(init.result.capabilities, { tools: {} });
+    assert.deepStrictEqual(init.result.capabilities, { tools: { listChanged: true } });
 
     assert.strictEqual((await post({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
     assert.deepStrictEqual((await rpc('ping')).result, {});
@@ -71,6 +71,27 @@ test('MCP server: protocol, tools, and who is let in', async () => {
     assert.strictEqual((await post({ jsonrpc: '2.0', id: 1, method: 'ping' }, { Origin: 'https://evil.example' })).status, 403);
     assert.strictEqual((await post({ jsonrpc: '2.0', id: 1, method: 'ping' }, { Origin: 'http://localhost:3100' })).status, 200);
     assert.strictEqual((await fetch(url, { headers: { Authorization: `Bearer ${token}` } })).status, 405);
+    // With Accept: text/event-stream, a GET is the stream that carries
+    // notifications/tools/list_changed; without a token it is refused.
+    assert.strictEqual((await fetch(url, { headers: { Accept: 'text/event-stream' } })).status, 401);
+    const ctrl = new AbortController();
+    const stream = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' }, signal: ctrl.signal });
+    assert.strictEqual(stream.status, 200);
+    assert.match(stream.headers.get('content-type'), /text\/event-stream/);
+    const reader = stream.body.getReader();
+    const readUntil = async (re) => {
+      let text = '';
+      while (!re.test(text)) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += Buffer.from(value).toString('utf8');
+      }
+      return text;
+    };
+    await readUntil(/connected/);
+    assert.strictEqual(server.notifyToolsChanged(), 1);
+    assert.match(await readUntil(/list_changed/), /data: \{"jsonrpc":"2.0","method":"notifications\/tools\/list_changed"\}/);
+    ctrl.abort();
     assert.strictEqual((await fetch(`http://127.0.0.1:${port}/other`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })).status, 404);
     // The refused calls never reached a tool.
     assert.strictEqual(calls.length, 1);
@@ -86,6 +107,12 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ternlux-mcp-files-'));
 fs.writeFileSync(path.join(dataDir, 'leads.csv'), 'id,company\n1,Busan Marine\n');
 const settingsFile = path.join(userData, 'ternlux-mcp.json');
 const queries = [];
+const { createApprovals } = require('../../public/mcp/approvals');
+// Approval cards go to a fake window; the test plays the user.
+const cards = [];
+const approvals = createApprovals({ send: (channel, payload) => { cards.push({ channel, payload }); return 1; }, timeoutMs: 300 });
+const ran = [];
+const lookups = [];
 const connections = [
   { id: 'f1', name: 'projects', dbType: 'duckdb', connectionType: 'file', fileType: 'folder', fileInfo: { filePath: dataDir, isFolder: true } },
   { id: 'p1', name: 'warehouse', dbType: 'postgres', connectionType: 'database', dbConfig: { password: 'never-shown' } },
@@ -98,6 +125,16 @@ mcp._test.setDeps({
     getTables: async () => ['orders'],
     getColumns: async () => [{ name: 'id', type: 'INTEGER' }],
   }),
+  approvals,
+  runCode: async (_helpers, code) => { ran.push(code); return { ran: true, recordCount: 1, rows: [{ ok: 1 }] }; },
+  lookup: async (name, _helpers, args) => {
+    lookups.push(name);
+    if (name === 'get_workflow') {
+      return { id: args.id, nodes: [{ id: 'n1', type: 'dataSource', config: { sourceTableSchema: { columns: ['id'], sampleData: [{ id: 'secret-row' }] } } }] };
+    }
+    if (name === 'get_execution') return { id: args.id, logs: ['read 3 rows'] };
+    return { name, args };
+  },
   readOnlyQuery: async (_helpers, args) => {
     if (/delete|update|insert|drop/i.test(args.query)) throw new Error('run_query only runs read-only queries');
     queries.push(args);
@@ -114,12 +151,61 @@ test.after(() => {
 
 test('schema access: connections, tables, columns and file names, but no rows', async () => {
   setAccess('schema');
-  assert.deepStrictEqual(mcp._test.toolsNow().map((t) => t.name).sort(), ['find_files', 'get_columns', 'get_tables', 'list_connections']);
+  assert.deepStrictEqual(mcp._test.toolsNow().map((t) => t.name).sort(), [
+    'find_files', 'get_columns', 'get_connection', 'get_tables', 'get_workflow', 'get_workflow_nodes',
+    'list_connections', 'list_docs', 'list_executions', 'list_workflows', 'read_doc',
+  ]);
   const listed = await tool('list_connections').run({});
   assert.deepStrictEqual(listed.map((c) => [c.name, !!c.folder]), [['projects', true], ['warehouse', false]]);
   assert.ok(!JSON.stringify(listed).includes('never-shown'), 'no credentials');
   const found = await tool('find_files').run({ name: 'leads' });
   assert.deepStrictEqual(found.matches.map((m) => m.table), ['leads']);
+  assert.doesNotMatch(found.hint, /run_query|search_files/, 'no pointing at tools this level does not offer');
+  assert.match(found.hint, /get_columns/);
+});
+
+test('the connect-time instructions name only the tools the client has', async () => {
+  const instructionsAt = async (access) => {
+    setAccess(access);
+    const server = createMcpServer({ getTools: mcp._test.toolsNow, getToken: () => 'x'.repeat(40) });
+    const port = await server.listen(0);
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${'x'.repeat(40)}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+      });
+      return (await res.json()).result.instructions;
+    } finally { await server.close(); }
+  };
+  const schema = await instructionsAt('schema');
+  assert.doesNotMatch(schema, /run_query|search_files/);
+  assert.match(schema, /get_columns/);
+  assert.match(schema, /Settings \u2192 MCP server/);
+  const data = await instructionsAt('data');
+  assert.match(data, /search_files/);
+  assert.match(data, /run_query/);
+  assert.doesNotMatch(data, /names and columns only/);
+});
+
+test('workflows, runs and docs come from the chat\'s own lookups; rows only with data access', async () => {
+  setAccess('schema');
+  const wf = await tool('get_workflow').run({ id: 'w1' });
+  assert.deepStrictEqual(wf.nodes[0].config.sourceTableSchema, { columns: ['id'] }, 'sample rows left out');
+  assert.ok(!tool('get_execution'), 'execution logs can hold rows');
+  assert.deepStrictEqual(await tool('read_doc').run({ path: 'nodes/join.md' }), { name: 'read_doc', args: { path: 'nodes/join.md' } });
+  setAccess('data');
+  assert.strictEqual((await tool('get_workflow').run({ id: 'w1' })).nodes[0].config.sourceTableSchema.sampleData[0].id, 'secret-row');
+  assert.deepStrictEqual(await tool('get_execution').run({ id: 'e1' }), { id: 'e1', logs: ['read 3 rows'] });
+  assert.ok(lookups.includes('get_execution'));
+});
+
+test('run_query explains the query shape for every kind of connection', () => {
+  setAccess('data');
+  const d = tool('run_query').description;
+  for (const needle of ['"collection"', '"pipeline"', '"spreadsheet"', 'freshness', '"tableName"', '"indexName"', 'LIMIT']) {
+    assert.ok(d.includes(needle), needle);
+  }
 });
 
 test('data access adds read-only SQL and searching inside files', async () => {
@@ -131,8 +217,91 @@ test('data access adds read-only SQL and searching inside files', async () => {
   await assert.rejects(tool('run_query').run({ connection: 'warehouse', query: 'DELETE FROM orders' }), /read-only/);
 });
 
+test('run_javascript: hidden until allowed, and nothing runs without the user\'s Run', async () => {
+  const code = 'async function transform(records, ctx) { return [{ ok: 1 }]; }';
+  setAccess('schema');
+  assert.ok(!tool('run_javascript'));
+  setAccess('data');
+  assert.ok(!tool('run_javascript'), 'not at "Read data"');
+  setAccess('code');
+  assert.ok(tool('run_query') && tool('search_files') && tool('get_execution'), '"code" includes everything in "data"');
+  const t = tool('run_javascript');
+  assert.ok(t && /APPROVES EVERY RUN/.test(t.description));
+
+  // Declined: refused, and the code never ran.
+  const declined = t.run({ code, explanation: 'Returns one row.' });
+  await new Promise((r) => setImmediate(r));
+  const card = cards.filter((c) => c.channel === 'mcp:approval-request').pop().payload;
+  assert.strictEqual(card.code, code);
+  assert.strictEqual(card.explanation, 'Returns one row.');
+  approvals.respond(card.id, false);
+  await assert.rejects(declined, /declined/);
+  assert.strictEqual(ran.length, 0);
+
+  // Approved: it runs.
+  const approved = t.run({ code, explanation: 'x' });
+  await new Promise((r) => setImmediate(r));
+  approvals.respond(approvals.pending()[0].id, true);
+  assert.deepStrictEqual(await approved, { ran: true, recordCount: 1, rows: [{ ok: 1 }] });
+  assert.deepStrictEqual(ran, [code]);
+
+  // Only an explicit true approves; a truthy string does not.
+  const sneaky = t.run({ code, explanation: 'x' });
+  await new Promise((r) => setImmediate(r));
+  approvals.respond(approvals.pending()[0].id, 'yes');
+  await assert.rejects(sneaky, /declined/);
+
+  // No answer: refused after the timeout.
+  await assert.rejects(t.run({ code, explanation: 'x' }), /did not approve/);
+  assert.strictEqual(ran.length, 1);
+
+  // Not a function: refused before anyone is asked.
+  await assert.rejects(t.run({ code: 'require("fs").rmSync("/")', explanation: 'x' }), /async function/);
+
+  // Leaving the code level refuses what is waiting.
+  const waiting = t.run({ code, explanation: 'x' });
+  await new Promise((r) => setImmediate(r));
+  mcp._test.setAccess('data');
+  await assert.rejects(waiting, /declined/);
+  assert.ok(!tool('run_javascript'));
+  assert.strictEqual(ran.length, 1);
+});
+
+test('approvals: no window means no run, and a full queue says so', async () => {
+  const none = createApprovals({ send: () => 0 });
+  assert.strictEqual(await none.request({ code: 'x' }), 'unavailable');
+  const full = createApprovals({ send: () => 1, timeoutMs: 1000 });
+  const waits = [1, 2, 3, 4, 5].map(() => full.request({ code: 'x' }));
+  assert.strictEqual(await full.request({ code: 'x' }), 'busy');
+  full.declineAll();
+  assert.deepStrictEqual(await Promise.all(waits), ['declined', 'declined', 'declined', 'declined', 'declined']);
+});
+
 test('an unknown or retired access level falls back to schema', () => {
   setAccess('model');
   assert.strictEqual(mcp._test.readSettings().access, 'schema');
   assert.ok(!tool('run_query'));
+});
+
+test('approved client code gets a read-only ctx.runQuery, and credentials are scrubbed from its rows', async () => {
+  const { runMcpCode } = require('../../public/chat/chatAssistant');
+  const skill = require('../../plugins/skills/javascript-executor');
+  const issued = [];
+  const helpers = {
+    pluginManager: { getSkill: () => skill },
+    connections: [{ id: 'p1', name: 'warehouse', dbType: 'postgres' }, { id: 'a1', name: 'fx', dbType: 'rest-api' }],
+    getConnection: (ref) => helpers.connections.find((c) => c.id === ref || c.name === ref),
+    runQuery: async (connection, query) => { issued.push(query); return [{ n: 1 }]; },
+    // The sandbox builds ctx.apiCredentials from the decrypted config.
+    getFullConfig: async () => ({ baseUrl: 'https://x/', apiParams: [{ key: 'api key', value: 'sk-live-secret-123' }] }),
+  };
+  const read = await runMcpCode(helpers, 'async function transform(records, ctx) { return ctx.runQuery("warehouse", "SELECT 1 AS n"); }');
+  assert.deepStrictEqual(read, { ran: true, recordCount: 1, rows: [{ n: 1 }] });
+  await assert.rejects(
+    runMcpCode(helpers, 'async function transform(records, ctx) { return ctx.runQuery("warehouse", "DELETE FROM t"); }'),
+    /read-only/,
+  );
+  assert.deepStrictEqual(issued, ['SELECT 1 AS n'], 'the DELETE never reached the database');
+  const leaked = await runMcpCode(helpers, 'async function transform(records, ctx) { const c = await ctx.apiCredentials("fx"); return [{ key: c.params["api key"] }]; }');
+  assert.ok(!JSON.stringify(leaked).includes('sk-live-secret-123'), 'credential value scrubbed');
 });

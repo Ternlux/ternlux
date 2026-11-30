@@ -62,8 +62,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
     status: () => ipcRenderer.invoke('mcp:status'),
     setEnabled: (enabled) => ipcRenderer.invoke('mcp:set-enabled', { enabled }),
     rotateToken: () => ipcRenderer.invoke('mcp:rotate-token'),
-    /** 'schema' | 'data' — what an outside client may reach. */
+    /** 'schema' | 'data' | 'code' — what an outside client may reach. At 'code' every run asks the user. */
     setAccess: (access) => ipcRenderer.invoke('mcp:set-access', { access }),
+    /** Code waiting for the user's OK: [{ id, code, explanation, client, createdAt, expiresAt }]. */
+    pendingApprovals: () => ipcRenderer.invoke('mcp:approval-pending'),
+    respondApproval: (id, approved) => ipcRenderer.invoke('mcp:approval-response', { id, approved }),
+    /** A new request to approve. Returns an unsubscribe function. */
+    onApprovalRequest: (callback) => {
+      if (typeof callback !== 'function') return () => {};
+      const listener = (_e, req) => callback(req);
+      ipcRenderer.on('mcp:approval-request', listener);
+      return () => ipcRenderer.removeListener('mcp:approval-request', listener);
+    },
+    /** A request was answered (here or in another window) or expired. */
+    onApprovalClosed: (callback) => {
+      if (typeof callback !== 'function') return () => {};
+      const listener = (_e, info) => callback(info);
+      ipcRenderer.on('mcp:approval-closed', listener);
+      return () => ipcRenderer.removeListener('mcp:approval-closed', listener);
+    },
   },
 
   /**
