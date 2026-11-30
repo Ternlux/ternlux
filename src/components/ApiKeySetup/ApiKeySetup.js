@@ -40,6 +40,7 @@ import { saveApiKey } from '../../utils/apiKeyStorage';
 import { DEFAULT_MAX_TOKENS, loadDefaultAiSettings, saveDefaultAiSettings } from '../../utils/aiProviders';
 import useProviderModels from '../../utils/useProviderModels';
 import OthersProviderForm from './OthersProviderForm';
+import ProviderMark from './ProviderMark';
 import LocalModelManager from '../LocalModels/LocalModelManager';
 import CommunityLink from '../ui_components/CommunityLink';
 import {
@@ -142,12 +143,7 @@ const PROVIDERS = [
     keyPrefix: 'sk-ant-',
     keyPlaceholder: 'sk-ant-api03-...',
     docsUrl: 'https://console.anthropic.com/settings/keys',
-    logo: (selected) => (
-      <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
-        <rect width="32" height="32" rx="8" fill={selected ? '#fefae0' : '#d4a373'} />
-        <text x="16" y="22" textAnchor="middle" fontSize="16" fontWeight="bold" fill={selected ? '#6b4226' : '#fff'}>C</text>
-      </svg>
-    ),
+    logo: () => <ProviderMark kind="claude" />,
     steps: [
       { label: 'Go to the Anthropic Console', detail: 'Open console.anthropic.com and sign in to your account.' },
       { label: 'Navigate to API Keys', detail: 'Click "Settings" in the left sidebar, then select "API Keys".' },
@@ -163,12 +159,7 @@ const PROVIDERS = [
     keyPrefix: 'AIza',
     keyPlaceholder: 'AIzaSy...',
     docsUrl: 'https://aistudio.google.com/app/apikey',
-    logo: (selected) => (
-      <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
-        <rect width="32" height="32" rx="8" fill={selected ? '#e8f0fe' : '#4285f4'} />
-        <text x="16" y="22" textAnchor="middle" fontSize="16" fontWeight="bold" fill={selected ? '#1a73e8' : '#fff'}>G</text>
-      </svg>
-    ),
+    logo: () => <ProviderMark kind="gemini" />,
     steps: [
       { label: 'Open Google AI Studio', detail: 'Go to aistudio.google.com and sign in with your Google account.' },
       { label: 'Get an API Key', detail: 'Click "Get API Key" in the left sidebar.' },
@@ -184,12 +175,7 @@ const PROVIDERS = [
     keyPrefix: 'sk-',
     keyPlaceholder: 'sk-proj-...',
     docsUrl: 'https://platform.openai.com/api-keys',
-    logo: (selected) => (
-      <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
-        <rect width="32" height="32" rx="8" fill={selected ? '#e6f4f1' : '#10a37f'} />
-        <text x="16" y="22" textAnchor="middle" fontSize="16" fontWeight="bold" fill={selected ? '#0d7a5f' : '#fff'}>O</text>
-      </svg>
-    ),
+    logo: () => <ProviderMark kind="chatgpt" />,
     steps: [
       { label: 'Open the OpenAI Platform', detail: 'Go to platform.openai.com and sign in.' },
       { label: 'Navigate to API Keys', detail: 'Click your profile icon → "API keys".' },
@@ -204,35 +190,115 @@ const PROVIDERS = [
 const OTHERS_TILE = {
   id: 'others',
   name: 'Others',
-  company: 'OpenAI-compatible',
+  company: '',
   bgColor: '#f0f0f0',
   borderColor: '#8c8c8c',
-  logo: (selected) => (
-    <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
-      <rect width="32" height="32" rx="8" fill={selected ? '#f0f0f0' : '#8c8c8c'} />
-      <circle cx="10" cy="16" r="2" fill={selected ? '#595959' : '#fff'} />
-      <circle cx="16" cy="16" r="2" fill={selected ? '#595959' : '#fff'} />
-      <circle cx="22" cy="16" r="2" fill={selected ? '#595959' : '#fff'} />
-    </svg>
-  ),
+  logo: () => <ProviderMark kind="others" />,
 };
 
 // "On this computer" tile — download a model and run it with the bundled
 // llama-server instead of using an API key. Listed first: it is the one choice
 // that needs no account anywhere.
+// No AI provider in Ternlux at all: an outside AI app (Claude Code, Codex,
+// Cursor, Claude Desktop) does the thinking and reaches Ternlux over MCP.
+const MCP_TILE = {
+  id: 'mcp',
+  name: 'MCP server only',
+  company: 'Use your own AI app',
+  bgColor: '#ecfeff',
+  borderColor: '#0891b2',
+  logo: () => <ProviderMark kind="mcp" />,
+};
+
+const MCP_LEVELS = [
+  { value: 'schema', label: 'Schemas only', detail: 'Names of connections, tables, columns and files. No rows.' },
+  { value: 'data', label: 'Read data', detail: 'Plus read-only queries and searching your files.' },
+  { value: 'code', label: 'Read data and execute code', detail: 'Plus JavaScript you approve before it runs.' },
+];
+
+/**
+ * The "MCP server only" choice: Ternlux without an AI key. Says briefly what
+ * an outside AI app can reach and what needs a provider, and turns the MCP
+ * server on at the level the user picks.
+ */
+const McpOnlyPanel = ({ onComplete }) => {
+  const [level, setLevel] = useState('schema');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const start = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const api = window.electronAPI && window.electronAPI.mcp;
+      if (api) {
+        await api.setAccess(level);
+        const st = await api.setEnabled(true);
+        if (st && st.error) throw new Error(st.error);
+      }
+      try { localStorage.setItem('ternlux_setup_mode', 'mcp'); } catch (_) { /* best effort */ }
+      onComplete({ via: 'mcp' });
+    } catch (err) {
+      setError(err.message || 'Could not start the MCP server.');
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Box sx={{ p: 4, maxWidth: 560 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5 }}>
+        <ProviderMark kind="mcp" />
+        <Typography variant="h5" fontWeight={700}>{MCP_TILE.name}</Typography>
+      </Box>
+      <Typography variant="body2" color="text.secondary" mb={3} lineHeight={1.7}>
+        Use Ternlux from Claude Code, Codex, Cursor or Claude Desktop. Your app brings the AI; Ternlux
+        gives it your connections, files and workflows. No API key needed.
+      </Typography>
+
+      <Typography variant="body2" fontWeight={700} mb={1}>What your app can access</Typography>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 1 }}>
+        {MCP_LEVELS.map((l) => {
+          const on = level === l.value;
+          return (
+            <Box
+              key={l.value}
+              onClick={() => setLevel(l.value)}
+              sx={{
+                px: 1.5, py: 1.25, borderRadius: 2, cursor: 'pointer', border: '1px solid',
+                borderColor: on ? '#2563eb' : '#e5e7eb', bgcolor: on ? '#f5f8ff' : '#fff',
+                boxShadow: on ? '0 0 0 1px #2563eb' : 'none',
+                '&:hover': { borderColor: on ? '#2563eb' : '#cbd5e1' },
+              }}
+            >
+              <Typography variant="body2" fontWeight={600}>{l.label}</Typography>
+              <Typography variant="caption" color="text.secondary">{l.detail}</Typography>
+            </Box>
+          );
+        })}
+      </Box>
+      <Typography variant="caption" color="text.secondary" display="block" mb={3}>
+        Never your passwords or keys. Change it any time in Settings → MCP server.
+      </Typography>
+
+      <Typography variant="body2" color="text.secondary" mb={3}>
+        Without an AI provider, the chat assistant and AI steps in workflows are off. Add one any time in Settings.
+      </Typography>
+
+      {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+      <Button variant="contained" onClick={start} disabled={busy} sx={{ textTransform: 'none', fontWeight: 600 }}>
+        {busy ? 'Starting…' : 'Continue without an AI key'}
+      </Button>
+    </Box>
+  );
+};
+
 const LOCAL_TILE = {
   id: 'local',
   name: 'On this computer',
   company: 'No API key needed',
   bgColor: '#f3e8ff',
   borderColor: '#7c3aed',
-  logo: (selected) => (
-    <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
-      <rect width="32" height="32" rx="8" fill={selected ? '#f3e8ff' : '#7c3aed'} />
-      <rect x="8" y="9" width="16" height="11" rx="1.5" stroke={selected ? '#5b21b6' : '#fff'} strokeWidth="2" />
-      <path d="M12 24h8" stroke={selected ? '#5b21b6' : '#fff'} strokeWidth="2" strokeLinecap="round" />
-    </svg>
-  ),
+  logo: () => <ProviderMark kind="local" />,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1223,7 +1289,7 @@ const BringYourOwnKey = ({ onComplete, isSettingsMode = false }) => {
             CHOOSE YOUR PROVIDER
           </Typography>
         )}
-        {[LOCAL_TILE, ...PROVIDERS, OTHERS_TILE].map((p) => {
+        {[LOCAL_TILE, ...PROVIDERS, OTHERS_TILE, ...(isSettingsMode ? [] : [MCP_TILE])].map((p) => {
           const isSelected = selectedProvider === p.id;
           return (
             <Box
@@ -1233,25 +1299,32 @@ const BringYourOwnKey = ({ onComplete, isSettingsMode = false }) => {
                 display: 'flex',
                 alignItems: 'center',
                 gap: 2,
-                p: 2,
+                px: 1.5,
+                py: 1.25,
                 borderRadius: 2,
-                border: '2px solid',
-                borderColor: isSelected ? p.borderColor : 'transparent',
-                bgcolor: isSelected ? p.bgColor : 'grey.50',
+                border: '1px solid',
+                borderColor: isSelected ? '#2563eb' : '#e5e7eb',
+                bgcolor: isSelected ? '#f5f8ff' : '#fff',
+                boxShadow: isSelected ? '0 0 0 1px #2563eb' : 'none',
                 cursor: 'pointer',
-                transition: 'all 0.15s ease',
-                '&:hover': { borderColor: p.borderColor, bgcolor: p.bgColor },
+                transition: 'border-color 0.12s ease, background-color 0.12s ease',
+                '&:hover': { borderColor: isSelected ? '#2563eb' : '#cbd5e1' },
               }}
             >
               {p.logo(isSelected)}
               <Box flex={1}>
                 <Typography variant="body1" fontWeight={600} lineHeight={1.2}>{p.name}</Typography>
-                <Typography variant="caption" color="text.secondary">{p.company}</Typography>
+                {p.company && <Typography variant="caption" color="text.secondary">{p.company}</Typography>}
               </Box>
-              {isSelected && <CheckCircle sx={{ color: p.borderColor, fontSize: 20 }} />}
+              {isSelected && <CheckCircle sx={{ color: '#2563eb', fontSize: 18 }} />}
             </Box>
           );
-        })}
+        }).reduce((acc, el, i, all) => (
+          // "MCP server only" is not a provider: set it apart from the list.
+          i === all.length - 1 && !isSettingsMode
+            ? [...acc, <Typography key="or" variant="caption" color="text.secondary" fontWeight={600} sx={{ mt: 1.5, mb: 0.25 }}>OR USE YOUR OWN AI APP</Typography>, el]
+            : [...acc, el]
+        ), [])}
       </Box>
 
       {/* Right panel */}
@@ -1274,8 +1347,11 @@ const BringYourOwnKey = ({ onComplete, isSettingsMode = false }) => {
             <Typography variant="body2" textAlign="center" maxWidth={380}>
               Run a model on this computer with no API key, or choose Claude, Gemini, ChatGPT, or
               Others (any OpenAI-compatible provider) and we'll show you exactly how to get set up.
+              {!isSettingsMode && ' Or pick "MCP server only" to use Ternlux from your own AI app with no key.'}
             </Typography>
           </Box>
+        ) : selectedProvider === 'mcp' ? (
+          <McpOnlyPanel onComplete={onComplete} />
         ) : selectedProvider === 'local' ? (
           <Box sx={{ p: 4, maxWidth: 760 }}>
             <LocalModelManager mode={isSettingsMode ? 'settings' : 'onboarding'} onComplete={onComplete} />
@@ -1286,16 +1362,11 @@ const BringYourOwnKey = ({ onComplete, isSettingsMode = false }) => {
               {OTHERS_TILE.logo(false)}
               <Box>
                 <Typography variant="h5" fontWeight={700}>{OTHERS_TILE.name}</Typography>
-                <Chip
-                  size="small"
-                  label={OTHERS_TILE.company}
-                  sx={{ bgcolor: OTHERS_TILE.bgColor, color: OTHERS_TILE.borderColor, fontWeight: 600, fontSize: 11, mt: 0.5 }}
-                />
               </Box>
             </Box>
             <Typography variant="body2" color="text.secondary" mb={3}>
-              Connect OpenRouter, Groq, Together AI, Mistral, Ollama, LM Studio, or any
-              OpenAI-compatible endpoint. Pick a type to prefill its URL, or choose Custom to set your own.
+              Connect OpenRouter, Groq, Together AI, Mistral, Ollama or LM Studio. Pick one to
+              prefill its URL, or choose Custom to enter your own.
             </Typography>
             <OthersProviderForm onComplete={onComplete} />
           </Box>
@@ -1564,7 +1635,7 @@ const ApiKeySetup = ({ onComplete, isSettingsMode = false }) => {
                 Ternlux — Get Started
               </Typography>
               <Typography variant="caption" color="text.secondary">
-                Run a model on this computer, or connect a provider with your own API key
+                Run a model on this computer, connect a provider with your own API key, or use Ternlux from your own AI app
               </Typography>
             </Box>
           </Box>

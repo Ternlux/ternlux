@@ -60,10 +60,12 @@ function App() {
         console.warn('Could not sync analytics preference:', e);
       }
 
-      // An LLM API key is required to use the app; signing in is optional
-      // and lives in Settings → Account.
+      // An AI provider — or the "MCP server only" choice, where an outside AI app
+      // does the thinking — unlocks the app. Signing in is optional (Settings → Account).
       const hasLlmKey = await hasAnyApiKey();
-      setApiKeyReady(hasLlmKey);
+      let mcpOnly = false;
+      try { mcpOnly = localStorage.getItem('ternlux_setup_mode') === 'mcp'; } catch (_) { /* no storage */ }
+      setApiKeyReady(hasLlmKey || mcpOnly);
     };
     init();
   }, []);

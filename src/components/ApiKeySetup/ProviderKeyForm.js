@@ -21,6 +21,7 @@ import {
   OpenInNew,
 } from '@mui/icons-material';
 import { saveApiKey } from '../../utils/apiKeyStorage';
+import ProviderMark from './ProviderMark';
 
 // Provider configurations
 const PROVIDERS = {
@@ -33,12 +34,7 @@ const PROVIDERS = {
     keyPrefix: 'sk-ant-',
     keyPlaceholder: 'sk-ant-api03-...',
     docsUrl: 'https://console.anthropic.com/settings/keys',
-    logo: () => (
-      <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
-        <rect width="32" height="32" rx="8" fill="#d4a373" />
-        <text x="16" y="22" textAnchor="middle" fontSize="16" fontWeight="bold" fill="#fff">C</text>
-      </svg>
-    ),
+    logo: () => <ProviderMark kind="claude" />,
     steps: [
       { label: 'Go to the Anthropic Console', detail: 'Open console.anthropic.com and sign in to your account.' },
       { label: 'Navigate to API Keys', detail: 'Click "Settings" in the left sidebar, then select "API Keys".' },
@@ -54,12 +50,7 @@ const PROVIDERS = {
     keyPrefix: 'AI',
     keyPlaceholder: 'AIza...',
     docsUrl: 'https://aistudio.google.com/app/apikey',
-    logo: () => (
-      <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
-        <rect width="32" height="32" rx="8" fill="#4285f4" />
-        <text x="16" y="22" textAnchor="middle" fontSize="16" fontWeight="bold" fill="#fff">G</text>
-      </svg>
-    ),
+    logo: () => <ProviderMark kind="gemini" />,
     steps: [
       { label: 'Go to Google AI Studio', detail: 'Visit aistudio.google.com and sign in with your Google account.' },
       { label: 'Get API Key', detail: 'Click "Get API key" in the top navigation, then click "Create API key".' },
@@ -75,12 +66,7 @@ const PROVIDERS = {
     keyPrefix: 'sk-',
     keyPlaceholder: 'sk-proj-...',
     docsUrl: 'https://platform.openai.com/api-keys',
-    logo: () => (
-      <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
-        <rect width="32" height="32" rx="8" fill="#10a37f" />
-        <text x="16" y="22" textAnchor="middle" fontSize="16" fontWeight="bold" fill="#fff">O</text>
-      </svg>
-    ),
+    logo: () => <ProviderMark kind="chatgpt" />,
     steps: [
       { label: 'Go to OpenAI Platform', detail: 'Open platform.openai.com/api-keys and sign in to your account.' },
       { label: 'Create new secret key', detail: 'Click "+ Create new secret key", give it a name, then copy it.' },

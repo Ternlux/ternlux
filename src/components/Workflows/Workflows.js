@@ -308,7 +308,14 @@ const Workflows = ({
       <FeedbackModal open={isFeedbackOpen} onClose={() => setIsFeedbackOpen(false)} />
 
       {isSettingsOpen && (
-        <Settings initialTab={settingsTab} onClose={() => setIsSettingsOpen(false)} />
+        <Settings
+          initialTab={settingsTab}
+          onClose={() => {
+            setIsSettingsOpen(false);
+            // A provider may have been added or removed: the chat re-checks.
+            window.dispatchEvent(new CustomEvent('ternlux:ai-provider-changed'));
+          }}
+        />
       )}
     </div>
   );

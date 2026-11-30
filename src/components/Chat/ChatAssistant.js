@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import { C, SANS, MONO, I, MoreMenu } from '../Workflows/_designShared';
+import { hasAnyApiKey } from '../../utils/apiKeyStorage';
 import DataVisualization from './DataVisualization';
 import PresentationCard from './Presentation/PresentationCard';
 import { loadJoinDestinations, hasJoinDestination } from '../Workflows/joinDestinations';
@@ -2098,6 +2099,37 @@ const SugGrid = ({ onPick }) => (
 // than arithmetic on the font size, so they follow the styling.
 const COMPOSER_MAX_GROWTH = 2;
 
+// Shown in place of the composer when no AI provider is set up (the "MCP
+// server only" setup): the chat has nothing to think with until one is added.
+const NoProviderNotice = () => (
+  <div style={{ padding: '12px 14px', borderTop: `1px solid ${C.border}`, background: C.bg, flexShrink: 0 }}>
+    <div style={{
+      padding: '9px 10px', borderRadius: 6, background: C.surface, border: `1px solid ${C.border}`,
+      fontFamily: SANS,
+    }}>
+      <div style={{
+        fontSize: 9, fontFamily: MONO, fontWeight: 700, letterSpacing: '0.08em',
+        color: C.muted, textTransform: 'uppercase', marginBottom: 4,
+      }}>
+        Chat is off
+      </div>
+      <div style={{ fontSize: 12, lineHeight: 1.5, color: C.text }}>
+        The assistant needs an AI provider. Pick one in Settings — a model on this computer works
+        without an API key. Apps connected over MCP keep working either way.
+      </div>
+      <button type="button"
+        onClick={() => window.dispatchEvent(new CustomEvent('ternlux:open-settings', { detail: { tab: 'provider' } }))}
+        style={{
+          marginTop: 7, padding: '4px 10px', borderRadius: 4, border: 'none',
+          background: C.accent, color: '#fff', cursor: 'pointer',
+          fontSize: 11, fontWeight: 600, fontFamily: SANS,
+        }}>
+        Choose an AI provider
+      </button>
+    </div>
+  </div>
+);
+
 const Composer = ({ value, setValue, onSend, onCancel, busy }) => {
   const sendDisabled = busy || !value.trim();
   const taRef = useRef(null);
@@ -2548,6 +2580,27 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
   // gain from making the user click the launcher first. Closing it hides it for
   // the rest of the session.
   const [open, setOpen] = useState(true);
+  // Is an AI provider set up? With the "MCP server only" setup there is none,
+  // and the chat is switched off until the user picks one. null = not known yet.
+  const [hasProvider, setHasProvider] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    const check = () => hasAnyApiKey().then((ok) => { if (!cancelled) setHasProvider(!!ok); }).catch(() => {});
+    check();
+    window.addEventListener('focus', check);
+    window.addEventListener('ternlux:ai-provider-changed', check);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', check);
+      window.removeEventListener('ternlux:ai-provider-changed', check);
+    };
+  }, []);
+  // While there is none, look again every few seconds — the user adds one in Settings.
+  useEffect(() => {
+    if (hasProvider !== false) return undefined;
+    const t = setInterval(() => hasAnyApiKey().then((ok) => { if (ok) setHasProvider(true); }).catch(() => {}), 3000);
+    return () => clearInterval(t);
+  }, [hasProvider]);
   const [expanded, setExpanded] = useState(false);
   // Where the popup sits: free-floating (draggable) or pinned to the right rail.
   const {
@@ -4907,8 +4960,12 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
     if (!seededRequest) return;
     // Cleared first: one send per request, however this effect is re-run.
     setSeededRequest(null);
+    if (hasProvider === false) {
+      window.dispatchEvent(new CustomEvent('ternlux:open-settings', { detail: { tab: 'provider' } }));
+      return;
+    }
     send([makeUserMsg(seededRequest.text)]);
-  }, [seededRequest, send, makeUserMsg]);
+  }, [seededRequest, send, makeUserMsg, hasProvider]);
 
   // ── Floating launcher button ─────────────────────────────────────────────
   //
@@ -5191,13 +5248,15 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
       <BuildPin run={buildRun?.convoId === activeId ? buildRun : null} />
       {/* While code awaits approval the turn is parked, not working — keep the
           composer live so "just type your next message" actually works. */}
-      <Composer value={input} setValue={setInput}
-        onSend={() => {
-          const text = input.trim();
-          if (!text) return;
-          send([...messages, makeUserMsg(text)]);
-        }}
-        onCancel={cancel} busy={loading && !awaitingApproval} />
+      {hasProvider === false ? <NoProviderNotice /> : (
+        <Composer value={input} setValue={setInput}
+          onSend={() => {
+            const text = input.trim();
+            if (!text) return;
+            send([...messages, makeUserMsg(text)]);
+          }}
+          onCancel={cancel} busy={loading && !awaitingApproval} />
+      )}
     </div>
   );
 
