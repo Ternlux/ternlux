@@ -185,3 +185,11 @@ test('overlapping folder connections search each file once', async () => {
   const own = await findFiles([nested], { name: 'invoices.csv' });
   assert.deepStrictEqual(own.matches.map((m) => m.table).sort(), ['q3_invoices', 'q4_invoices']);
 });
+
+test('a transformer reads a folder table by name (registerSource)', async () => {
+  const DuckDB = require('../../public/transfomers/DuckDB');
+  const ref = await DuckDB.registerSource(root, 't_2026_q3_invoices', null, { connectionName: 'projects' });
+  assert.match(ref, /invoices\.csv/);
+  const { rows } = await duck.query('SELECT customer FROM t_2026_q3_invoices WHERE amount = 250');
+  assert.deepStrictEqual(rows, [{ customer: 'Busan Marine' }]);
+});

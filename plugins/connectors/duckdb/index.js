@@ -283,11 +283,23 @@ async function buildSchema(config, connectionId) {
   await duck.exec(`CREATE SCHEMA IF NOT EXISTS ${duck.quoteIdentifier(schema)}`);
 
   const tables = [];
+  const isFolder = folders.isFolder(config.dbPath);
   for (const table of tablesOf(config)) {
-    const format = (folders.isFolder(config.dbPath) ? null : config.format) || duck.detectFormat(table.path);
-    const from = await duck.tableRef(table.path, format, { sheet: table.sheet });
+    const format = (isFolder ? null : config.format) || duck.detectFormat(table.path);
     const ref = `${duck.quoteIdentifier(schema)}.${duck.quoteIdentifier(table.name)}`;
-    await duck.exec(`CREATE OR REPLACE VIEW ${ref} AS SELECT * FROM ${from}`);
+    let from;
+    try {
+      from = await duck.tableRef(table.path, format, { sheet: table.sheet });
+      await duck.exec(`CREATE OR REPLACE VIEW ${ref} AS SELECT * FROM ${from}`);
+    } catch (err) {
+      // A folder holds whatever the user saved there — an empty sheet, a
+      // half-written CSV. One unreadable file must not take the other tables
+      // down with it, so it is left out (and reports its own error when
+      // opened). A single-file connection has nothing else to show, so its
+      // failure stands.
+      if (!isFolder) throw err;
+      continue;
+    }
     tables.push({
       schema, name: table.name, kind: 'file', ref, path: table.path, format, from, sheet: table.sheet,
     });

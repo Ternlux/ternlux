@@ -140,6 +140,19 @@ async function registerSource(sourceLocalPath, tableName, format = null, { workf
     return ref;
   }
 
+  // A FOLDER connection: the table names a file (and sheet) inside the folder.
+  // Read it like any single file, under the table's own name.
+  const inFolder = duck.folderTableFor(sourceLocalPath, tableName);
+  if (inFolder) {
+    const folderRef = await duck.tableRef(inFolder.path, null, { sheet: inFolder.sheet });
+    await duck.registerAddressableViews({
+      body: `SELECT * FROM ${folderRef}`,
+      names: [tableName],
+      connectionName: connectionName || path.basename(sourceLocalPath),
+    });
+    return folderRef;
+  }
+
   if (!fs.existsSync(sourceLocalPath)) throw new Error(`Source file not found: ${sourceLocalPath}`);
 
   // A non-workflow DATABASE file — .sqlite/.sqlite3/.db, read through DuckDB's
@@ -275,9 +288,13 @@ async function describeResult({
           ? await duck.attachedTableRef(sourceLocalPath, sourceName)
           // The preview has to read the same sheet the real run will, or it
           // describes a shape the transform never sees.
-          : await duck.tableRef(sourceLocalPath, sourceFormat, {
-            sheet: duck.sheetFor(sourceLocalPath, sourceName),
-          });
+          : await (async () => {
+            // A folder connection's table names a file in the folder.
+            const inFolder = duck.folderTableFor(sourceLocalPath, sourceName);
+            return inFolder
+              ? duck.tableRef(inFolder.path, null, { sheet: inFolder.sheet })
+              : duck.tableRef(sourceLocalPath, sourceFormat, { sheet: duck.sheetFor(sourceLocalPath, sourceName) });
+          })();
       await duck.exec(`CREATE OR REPLACE TABLE ${ref} AS SELECT * FROM ${from} LIMIT ${limit}`);
       try {
         // Statement by statement, for the same reason the real run is: when the
@@ -469,6 +486,12 @@ async function inPlaceLocalUpdate({
   }
 
   // ── a data file: materialise, mutate, write back ─────────────────────────
+  // Files in a folder connection are read-only to Ternlux: an in-place step
+  // would rewrite one of the user's own files. The builder never plans one;
+  // this is the backstop.
+  if (require('../imports/folderCatalog').isFolder(target)) {
+    throw new Error('Files in a folder connection are read-only — write the result to a new table instead of changing the file in place.');
+  }
   if (!fs.existsSync(target)) throw new Error(`Source file not found: ${target}`);
   const format = sourceFormat || duck.detectFormat(target);
   const stagingDb = resolveOutputPath(null, { workflowId, nodeId });

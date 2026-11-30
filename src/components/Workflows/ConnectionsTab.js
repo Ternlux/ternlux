@@ -73,6 +73,8 @@ const EXT_FILE_TYPE = {
 
 const originalFileType = (conn) => {
   if (conn.connectionType !== 'file') return null;
+  // A folder connection wears the Folder tile, not DuckDB's (its engine).
+  if (conn.fileType === 'folder' || conn.fileInfo?.isFolder) return 'folder';
   const name = conn.fileInfo?.originalName || conn.fileInfo?.sourceFilePath || '';
   const dot = name.lastIndexOf('.');
   if (dot < 0) return null;

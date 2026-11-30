@@ -610,6 +610,9 @@ ${STOP_LOOKING_SECTION}
          detail the user remembers (a company, an ID, an email), then query the
          file it found with run_query for the full answer. Narrow with name /
          format / a date when it reports it stopped early.
+       • If search_files returns \`unreadable\` files, say so in the answer
+         and name them — the value may be in a file that could not be read,
+         so "not found" is not the whole answer.
        • A folder connection's tables are named after each file's path inside
          the folder ("sales/q3/invoices.csv" → sales_q3_invoices; a name that
          would start with a digit gets "t_", so "2026/q3.csv" → t_2026_q3; a

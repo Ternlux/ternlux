@@ -538,8 +538,18 @@ async function executeDataSourceNode(node, helpers) {
       // a source the Data Explorer browses cannot fail here: matching only
       // `.duckdb` sent .sqlite down the data-file path, where tableRef threw
       // "supported formats are csv, json, parquet, xlsx and avro".
-      const isDb = duck.isDatabaseFile(localPath);
       const sourceTable = config.sourceTableName || config.sourceTableSchema?.tableName;
+      // A folder connection: the table names a file (and sheet) in the folder.
+      const inFolder = duck.folderTableFor(localPath, sourceTable);
+      if (inFolder) {
+        const folderCount = await duck.countRows(inFolder.path, null, { sheet: inFolder.sheet });
+        return {
+          success: true,
+          message: `${inFolder.rel}${inFolder.sheet ? ` › ${inFolder.sheet}` : ''} ready — ${folderCount} row(s), read in place`,
+          recordsProcessed: folderCount,
+        };
+      }
+      const isDb = duck.isDatabaseFile(localPath);
       if (isDb && !sourceTable) {
         return { success: false, message: 'No table recorded for this data source', recordsProcessed: 0 };
       }

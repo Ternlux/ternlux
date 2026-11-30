@@ -26,7 +26,18 @@ function localSqlitePath(conn) {
 function duckSourcePath(connection, tableName) {
   const paths = connection?.dbConfig?.tablePaths;
   if (tableName && paths && typeof paths === 'object' && paths[tableName]) return paths[tableName];
-  return localFilePathOf(connection);
+  return folderFileOr(localFilePathOf(connection), tableName);
+}
+
+/**
+ * A FOLDER connection's path names a directory; the table names the file in it
+ * (imports/folderCatalog.js). Resolve to that file, read now so a file saved
+ * after the connection was made works. Anything else passes through unchanged.
+ */
+function folderFileOr(filePath, tableName) {
+  const duck = require('../duckdb');
+  const hit = filePath ? duck.folderTableFor(filePath, tableName) : null;
+  return hit ? hit.path : filePath;
 }
 
 /**
@@ -666,7 +677,8 @@ async function executeLocalDuckDBJoin({
       const stagingIndex = sourceIndex++;
 
       const sourceConnection = sourceConfig.connection || sourceConfig.sourceConnection || {};
-      const filePath = localFilePathOf(sourceConnection);
+      // A folder connection resolves to the file this source's table names.
+      const filePath = folderFileOr(localFilePathOf(sourceConnection), sourceConfig.tableName || name);
       let body;
 
       if (DuckDB.isWorkflowDb(filePath)) {

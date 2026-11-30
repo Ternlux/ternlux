@@ -2900,7 +2900,16 @@ async function buildTransformerConfig({ stepPrompt, upstreamNode, helpers, nodeI
   // wins, which is how a rename is asked for; a name the analyser coined does
   // not, and a new node's coined name carries the node's suffix (coinedTableName).
   const existingTarget = existingConfig?.targetTableName || existingConfig?.targetCollection || null;
-  const operationMode  = analysis?.inferredSettings?.operationMode || prevSettings.operationMode || 'new_table';
+  // A source read from a FOLDER connection is the user's own files, and a
+  // folder is read-only to Ternlux: an in-place transform would rewrite one of
+  // them. Its result always goes to a new table instead.
+  const sourceConn = (helpers?.connections || []).find((c) => (c.id || c._id) === base.sourceConnectionId);
+  const sourceIsFolder = !!sourceConn && (sourceConn.fileType === 'folder' || !!sourceConn.fileInfo?.isFolder);
+  const requestedMode  = analysis?.inferredSettings?.operationMode || prevSettings.operationMode || 'new_table';
+  const operationMode  = sourceIsFolder ? 'new_table' : requestedMode;
+  if (sourceIsFolder && requestedMode === 'in_place' && Array.isArray(warnings)) {
+    warnings.push('Files in a folder connection are read-only, so this step writes a new table instead of changing the file.');
+  }
   const storageLocation = isLocalSource(base)
     ? 'local'
     : (analysis?.inferredSettings?.storageLocation
@@ -5551,6 +5560,16 @@ Return ONLY the JSON object.`;
     });
   }
   config.outputSettings = out.outputSettings || { outputType: null, format: null, savePath: null, connectionId: null, tableName: null, sheetName: null };
+  // A local FILE or FOLDER connection is a source, never a destination — the
+  // Output form does not offer one either. Writing to a folder would mean
+  // changing the user's own files.
+  if (config.outputSettings.outputType === 'connection' && config.outputSettings.connectionId) {
+    const dest = (helpers.connections || []).find((c) => (c.id || c._id) === config.outputSettings.connectionId);
+    if (dest && dest.connectionType === 'file') {
+      const kind = (dest.fileType === 'folder' || dest.fileInfo?.isFolder) ? 'folder' : 'local file';
+      throw new Error(`Output: "${dest.name}" is a ${kind} connection, which is read-only. Write to a database connection, or to a new local file (outputType "local" with a savePath).`);
+    }
+  }
   // Only two values mean anything downstream, and the safe one wins when the
   // model answers with something else (or nothing) — appending can be undone
   // by hand, a truncate the user did not ask for cannot.

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { FolderOutlined } from '@ant-design/icons';
 import { C, MONO } from '../_designShared';
 
 // Shared connector catalog — the single source of truth for what each
@@ -15,7 +16,7 @@ export const LOGO_PREFIX_2026_11 = 'http://www.ternlux.com/wp-content/uploads/20
 export const CONNECTION_TYPES = [
   // Local files
   { key: 'spreadsheet', title: 'CSV / Excel',     description: 'Query CSV or Excel files in place, no import step',     category: 'file', img: LOGO_PREFIX + 'CSV.png',  fileBased: true, tone: '#1890ff' },
-  { key: 'folder',      title: 'Folder',          description: 'Every CSV, Excel, JSON, Parquet and Avro file in a folder and its subfolders', category: 'file', letters: 'FO', tone: '#13a8a8', fileBased: true },
+  { key: 'folder',      title: 'Folder',          description: 'Every CSV, Excel, JSON, Parquet and Avro file in a folder and its subfolders', category: 'file', Icon: FolderOutlined, letters: 'FO', tone: '#13a8a8', fileBased: true },
   { key: 'json',        title: 'JSON',            description: 'Query JSON files in place, no import step',             category: 'file', img: LOGO_PREFIX + 'JSON.png', fileBased: true, tone: '#fa8c16' },
   { key: 'duckdb',      title: 'DuckDB',          description: 'Connect to an existing DuckDB database file',           category: 'file', img: LOGO_PREFIX_2026_11 + 'DuckDB.png', letters: 'DD', tone: '#fff100', fileBased: true },
   { key: 'sqlite',      title: 'SQLite',          description: 'Connect to an existing SQLite database file',           category: 'file', img: LOGO_PREFIX + 'SQLite.png', letters: 'SQ', tone: '#0f80cc', fileBased: true },
@@ -159,6 +160,8 @@ export const connectorVisual = (type) => {
 export const ConnectorLogo = ({ c, size = 44, imgSize, letterSize, style }) => {
   const [errored, setErrored] = useState(false);
   const showImg = c.img && !errored;
+  // A tile with no hosted logo can carry an icon component instead (Folder).
+  const Icon = !showImg && c.Icon ? c.Icon : null;
   const letters = c.letters || (c.title || '').slice(0, 2).toUpperCase();
   const inner = imgSize || Math.round(size * 0.64);
   return (
@@ -169,7 +172,9 @@ export const ConnectorLogo = ({ c, size = 44, imgSize, letterSize, style }) => {
       overflow: 'hidden', flexShrink: 0,
       ...style,
     }}>
-      {showImg ? (
+      {Icon ? (
+        <Icon style={{ fontSize: Math.round(inner * 0.9), color: c.tone || C.muted }} />
+      ) : showImg ? (
         <img
           src={c.img}
           alt={c.title}

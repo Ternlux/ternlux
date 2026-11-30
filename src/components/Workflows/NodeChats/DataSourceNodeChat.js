@@ -9,6 +9,7 @@ import {
   ApiOutlined,
   CloudOutlined,
   AppstoreOutlined,
+  FolderOutlined,
 } from '@ant-design/icons';
 import { connectionsDb } from '../../../utils/localDb';
 import { loadTableSchema } from '../../../utils/tableSchemaUtils';
@@ -79,6 +80,7 @@ const getFileIcon = (fileType) => {
     parquet: ParquetIcon,
     avro: AvroIcon,
     sqlite: SqlliteIcon,
+    folder: () => <FolderOutlined style={{ fontSize: 16, color: '#13a8a8' }} />,
   };
   return iconMap[fileType] || null;
 };
@@ -154,6 +156,8 @@ const extensionOf = (name) => {
 /** What the user added, not what it is stored as. Null for non-file sources. */
 const fileTypeOf = (conn) => {
   if (!conn || conn.connectionType !== 'file') return null;
+  // A folder has no extension to go by — and its name could look like one.
+  if (conn.fileType === 'folder' || conn.fileInfo?.isFolder) return 'folder';
   // Local uploads keep `originalName`; cloud imports name the file `fileName`.
   const name = conn.fileInfo?.originalName
     || conn.fileInfo?.fileName
