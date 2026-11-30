@@ -110,7 +110,7 @@ async function fetchOne(version, platform, name) {
 }
 
 async function main() {
-  const args = process.argv.slice(2).filter((a) => a !== '--all');
+  const args = process.argv.slice(2).filter((a) => a !== '--all' && a !== '--optional');
   const wantsAll = process.argv.includes('--all');
 
   let platforms;
