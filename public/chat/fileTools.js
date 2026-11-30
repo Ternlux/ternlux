@@ -20,6 +20,7 @@ const path = require('path');
 
 const duck = require('../duckdb');
 const folders = require('../imports/folderCatalog');
+const sheetCopies = require('../imports/sheetCopies');
 
 const FIND_LIMIT = 50;
 const FIND_SCHEMA_READS = 200;       // files whose columns find_files may read for a `column` filter
@@ -74,7 +75,7 @@ const isLocalFileConnection = (c) => c
  * Every table the user's local connections expose, with where it lives.
  * Folder connections are walked now, so files saved since are included.
  */
-function localTables(connections, { connection = null } = {}) {
+async function localTables(connections, { connection = null } = {}) {
   const want = connection ? lc(connection) : null;
   const tables = [];
   const sources = [];
@@ -92,6 +93,9 @@ function localTables(connections, { connection = null } = {}) {
       for (const t of cat.tables) tables.push({ ...t, connection: c.name });
       continue;
     }
+    // A Google Sheets copy is brought up to date (downloaded again only if the
+    // sheet was edited) before it is listed or searched.
+    const sync = c.cloudSource ? await sheetCopies.refreshConnectionCopy(c) : null;
     if (!duck.isReadable(root)) continue; // a database file: reached through run_query, not searched here
     const paths = c.fileInfo?.tablePaths && Object.keys(c.fileInfo.tablePaths).length
       ? c.fileInfo.tablePaths
@@ -105,9 +109,14 @@ function localTables(connections, { connection = null } = {}) {
       tables.push({
         connection: c.name, name, path: p, rel: path.basename(p), sheet: sheets[name] || null,
         format: duck.detectFormat(p), size: st.size, mtimeMs: st.mtimeMs, modified: new Date(st.mtimeMs).toISOString(),
+        ...(sync && sync.freshness ? { freshness: sync.freshness } : {}),
       });
     }
-    sources.push({ connection: c.name, kind: 'file', root, missing: any ? undefined : true });
+    sources.push({
+      connection: c.name, kind: sync ? 'google-sheets copy' : 'file', root, missing: any ? undefined : true,
+      ...(sync && sync.freshness ? { freshness: sync.freshness } : {}),
+      ...(sync && sync.stale ? { stale: true, note: `Google Drive could not be reached (${sync.error || 'unknown error'}); the last copy was used.` } : {}),
+    });
   }
   if (want && sources.length === 0) {
     throw new Error(`No local file or folder connection named "${connection}". These tools search folder and file connections only.`);
@@ -149,6 +158,7 @@ function applyFilters(tables, args) {
 const where = (t) => ({
   connection: t.connection, table: t.name, file: t.rel, ...(t.sheet ? { sheet: t.sheet } : {}),
   ...(t.also_in ? { also_in: t.also_in } : {}),
+  ...(t.freshness ? { freshness: t.freshness } : {}),
 });
 
 /**
@@ -156,7 +166,7 @@ const where = (t) => ({
  * Newest first. `column` reads each candidate's columns (cached per file version).
  */
 async function findFiles(connections, args = {}) {
-  const { tables, sources } = localTables(connections, args);
+  const { tables, sources } = await localTables(connections, args);
   if (sources.length === 0) {
     return { matches: [], total: 0, note: 'The user has no folder or local file connections. Suggest adding a folder connection.' };
   }
@@ -200,7 +210,7 @@ async function findFiles(connections, args = {}) {
 async function searchFiles(connections, args = {}) {
   const text = String(args.text ?? '').trim();
   if (!text) throw new Error('text is required');
-  const { tables, sources } = localTables(connections, args);
+  const { tables, sources } = await localTables(connections, args);
   if (sources.length === 0) {
     return { matches: [], note: 'The user has no folder or local file connections. Suggest adding a folder connection.' };
   }

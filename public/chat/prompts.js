@@ -563,6 +563,12 @@ ${STOP_LOOKING_SECTION}
          with plan_workflow_build and let them build/run a workflow instead.
        • For SQL connectors, query is a SQL string.
        • For MongoDB, query is a JSON object the connector understands.
+       • Google Sheets: query is { "spreadsheet": <id or link>, "tab", "sql":
+         "SELECT … FROM sheet" } — full SQL over every row of a local copy.
+         get_tables lists spreadsheets; omit "tab" to list tabs, "sql" for the
+         first rows. If the result has \`freshness\`, add one line on its source
+         and age ("From Leads, edited 10:42, read 2 min ago"); if \`stale\`, say
+         the sheet was unreachable and rows may be out of date.
        • For LanceDB and Pinecone, query is a JSON operation object. Counting a
          table / namespace is ONE call — never write code for it:
            LanceDB : {"operation":"count","tableName":"<table>"} (optional

@@ -264,6 +264,19 @@ function registerDatabaseIpc({ ipcMain, pluginManager, getFullConfig, getUserDat
     }
   };
 
+  /**
+   * A Google Sheets copy is brought up to date before the Explorer reads it —
+   * downloaded again only when the sheet was edited (imports/sheetCopies.js).
+   * Best effort: the Explorer still opens the existing copy if Drive is away.
+   */
+  const refreshSheetCopy = async (connectionId) => {
+    if (!connectionId || typeof listConnections !== 'function') return;
+    try {
+      const conn = (await listConnections() || []).find((c) => (c.id || c._id) === connectionId);
+      if (conn && conn.cloudSource) await require('../imports/sheetCopies').refreshConnectionCopy(conn);
+    } catch (_err) { /* the existing copy is read */ }
+  };
+
   // ── dialect metadata ─────────────────────────────────────────────────────
 
   /**
@@ -292,6 +305,7 @@ function registerDatabaseIpc({ ipcMain, pluginManager, getFullConfig, getUserDat
    */
   ipcMain.handle('explorer:schema-tree', async (_e, { dbType, config, connectionId }) => {
     try {
+      await refreshSheetCopy(connectionId);
       const connector = connectorFor(dbType);
       if (!connector) return { success: false, message: `No connector installed for "${dbType}"`, schemas: [] };
       if (typeof connector.getTables !== 'function') {
@@ -347,6 +361,7 @@ function registerDatabaseIpc({ ipcMain, pluginManager, getFullConfig, getUserDat
   /** Columns for one object. Loaded lazily — on expand, and for completions. */
   ipcMain.handle('explorer:columns', async (_e, { dbType, config, connectionId, schema, table }) => {
     try {
+      await refreshSheetCopy(connectionId);
       const connector = connectorFor(dbType);
       if (!connector) return { success: false, message: `No connector installed for "${dbType}"`, columns: [] };
       if (typeof connector.getColumns !== 'function') {
@@ -464,6 +479,7 @@ function registerDatabaseIpc({ ipcMain, pluginManager, getFullConfig, getUserDat
     const startedAt = Date.now();
 
     try {
+      await refreshSheetCopy(connectionId);
       const connector = connectorFor(dbType);
       if (!connector) {
         return { success: false, message: `No connector installed for "${dbType}"`, ms: 0 };

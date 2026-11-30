@@ -33,6 +33,8 @@ const workflowBuilder = require('./workflowBuilder');
 const { toolsForTurn } = require('./toolSchemas');
 // find_files / search_files over the user's folder and file connections.
 const fileTools = require('./fileTools');
+// run_query on Google Sheets, through a local copy kept in app data.
+const sheetQuery = require('./sheetQuery');
 // The same ~4-chars-per-token heuristic the trimmer budgets with. Imported
 // rather than re-derived so "1000 tokens" means the same thing here as it does
 // when the window is being packed.
@@ -824,6 +826,13 @@ const SHARED_TOOLS = {
     if (!args.connection || args.query == null) {
       throw new Error('connection and query are required');
     }
+    // Google Sheets: the tab is copied locally (re-downloaded only when the
+    // sheet changed) and the SQL runs on the copy — see chat/sheetQuery.js.
+    // Only a single SELECT is accepted there, so it needs no AI classifier.
+    const record = sheetQuery.findConnection(helpers.connections, args.connection);
+    if (sheetQuery.isSheetsConnection(record)) {
+      return sheetQuery.querySheet(helpers, record, args, Math.min(Number(args.limit) || MAX_QUERY_ROWS, MAX_QUERY_ROWS));
+    }
     // Read-only guard for BOTH agents. Neither the analysis agent nor the
     // workflow-builder sub-agent may mutate data through run_query — the
     // builder only SAMPLES here. The ONLY place writes (INSERT / UPDATE /
@@ -874,7 +883,9 @@ const SHARED_TOOLS = {
     const queryArg = typeof args.query === 'string' ? args.query : args.query;
     const rows = await helpers.runQuery(args.connection, queryArg);
     const arr = Array.isArray(rows) ? rows : (rows?.rows || rows?.data || []);
-    return { rowCount: arr.length, rows: arr.slice(0, limit) };
+    // A saved Google Sheets copy says how fresh it is, so the answer can too.
+    const freshness = sheetQuery.copyFreshness(record);
+    return { rowCount: arr.length, rows: arr.slice(0, limit), ...(freshness ? { freshness } : {}) };
   },
 };
 

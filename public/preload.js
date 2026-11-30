@@ -919,6 +919,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     saveAndRegister: (params) =>
       ipcRenderer.invoke('cloud-storage:save-and-register', params),
 
+    /**
+     * Copy one Google Sheets tab into Ternlux's app data and register it as a
+     * local source. The copy is re-downloaded only when the sheet is edited.
+     * Returns { success, filePath, format, tables, freshness }.
+     */
+    importSheetTab: ({ connectionId, spreadsheet, tab }) =>
+      ipcRenderer.invoke('sheets:import-tab', { connectionId, spreadsheet, tab }),
+
     /** Analyze Excel file for sheet names. Returns { success, sheets: string[] }. */
     analyzeExcelFile: (fileData) =>
       ipcRenderer.invoke('cloud-storage:analyze-excel', fileData),

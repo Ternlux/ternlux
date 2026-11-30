@@ -92,37 +92,29 @@ const GoogleSheetsPicker = ({ connection, mode = 'import', onFileSelect, onClose
     }
   };
 
-  /** Import: pull the chosen tab down as CSV and register it as a local source. */
+  /**
+   * Import: copy the chosen tab into Ternlux's app data and register it as a
+   * local source. Nothing is saved in the user's folders, and the copy is
+   * downloaded again whenever the sheet has been edited — before the chat, the
+   * Data Explorer or a run reads it.
+   */
   const importTab = async () => {
     const tab = selectedTab.trim();
     if (!tab || !spreadsheet) return;
     setBusy(true);
     try {
-      const download = await window.electronAPI.cloudStorage.downloadObject(
-        connection.id,
-        connection.dbType,
-        spreadsheet.id,
-        tab,
-      );
-      if (!download.success) {
-        message.error('Failed to read the sheet: ' + download.message);
-        return;
-      }
-
       const fileName = `${tab}.csv`;
-      const chosen = await window.electronAPI.selectSavePath(fileName, 'csv');
-      if (chosen.canceled || !chosen.filePath) return;
-
-      const saved = await window.electronAPI.cloudStorage.saveAndRegister({
-        data: download.data,
-        targetPath: chosen.filePath,
+      const saved = await window.electronAPI.cloudStorage.importSheetTab({
+        connectionId: connection.id,
+        spreadsheet: spreadsheet.id,
+        tab,
       });
       if (!saved.success) {
-        message.error('Failed to save the sheet: ' + saved.message);
+        message.error('Failed to copy the sheet: ' + saved.message);
         return;
       }
 
-      message.success(`Saved ${fileName} — read in place, no import needed`);
+      message.success(`Copied "${tab}" into Ternlux — it refreshes when the sheet changes`);
       onFileSelect({
         fileName,
         localPath: saved.filePath,

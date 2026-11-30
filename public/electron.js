@@ -986,6 +986,9 @@ ipcMain.handle('db:remove', async (_event, { collection, query = {}, options = {
         .filter((c) => !removedIds.has(String(c.id || c._id)));
       for (const conn of doomed) {
         await releaseFileConnection(conn, remaining);
+        // A Google Sheets copy Ternlux keeps in its own app data goes with the
+        // connection; a copy saved where the user chose is left alone.
+        try { require('./imports/sheetCopies').removeCopyFor(conn); } catch (_err) { /* best effort */ }
       }
     }
   }
@@ -2342,6 +2345,14 @@ registerDatabaseIpc({
   // Lets the explorer show a local-file connection alongside its siblings, so
   // files can be joined to each other rather than browsed one at a time.
   listConnections: loadConnectionsFromDb,
+});
+
+// Local copies of Google Sheets tabs, kept in app data and re-downloaded only
+// when the sheet changes. Used by the chat, MCP, the Data Explorer and runs.
+require('./imports/sheetCopies').configure({
+  getUserDataDir: () => app.getPath('userData'),
+  getConnector: (dbType) => (pluginManager.hasConnector(dbType) ? pluginManager.getConnector(dbType) : null),
+  getFullConfig: (connectionId) => getFullConfig(connectionId),
 });
 
 // MCP server — a read-only data surface for AI clients outside the app.
@@ -3717,6 +3728,9 @@ async function buildSkillHelpers(defaultDbPath = null) {
       return local.lib.runQuery({ ...queryObj, dbPath: local.dbPath });
     }
     const conn = requireConnection(connection);
+    // A saved Google Sheets copy is brought up to date first — downloaded again
+    // only if the sheet was edited since (imports/sheetCopies.js).
+    if (conn.cloudSource) await require('./imports/sheetCopies').refreshConnectionCopy(conn);
     const localConn = resolveLocalConnection(conn);
     if (localConn) {
       const queryObj = (query && typeof query === 'object') ? query : { query };
@@ -3773,6 +3787,7 @@ async function buildSkillHelpers(defaultDbPath = null) {
     // by-path duckdb call ("local-duckdb", a workflow's own .duckdb).
     if (local) return await liveLocalTables(local);
     const conn = requireConnection(connection);
+    if (conn.cloudSource) await require('./imports/sheetCopies').refreshConnectionCopy(conn);
     const localConn = resolveLocalConnection(conn);
     if (localConn) {
       // `fileInfo.tables` is a SNAPSHOT taken when the connection was created.
@@ -3822,6 +3837,7 @@ async function buildSkillHelpers(defaultDbPath = null) {
     const local = resolveLocal(connection, dbPath);
     if (local) return local.lib.getColumns({ dbPath: local.dbPath, table });
     const conn = requireConnection(connection);
+    if (conn.cloudSource) await require('./imports/sheetCopies').refreshConnectionCopy(conn);
     const localConn = resolveLocalConnection(conn);
     if (localConn) {
       const t = table || (localConn.ownTables && localConn.ownTables[0]) || null;
@@ -4295,6 +4311,26 @@ ipcMain.handle('cloud-storage:save-and-register', async (_event, { data, targetP
   }
 });
 
+
+/**
+ * sheets:import-tab — copy one Google Sheets tab into Ternlux's app data
+ * (<userData>/sheet-copies/…) and register it as a local source. Nothing is
+ * saved in the user's own folders. From then on the copy is downloaded again
+ * only when the sheet is edited (imports/sheetCopies.js), before the chat,
+ * MCP, the Data Explorer or a run reads it.
+ */
+ipcMain.handle('sheets:import-tab', async (_event, { connectionId, spreadsheet, tab }) => {
+  try {
+    const sheetCopies = require('./imports/sheetCopies');
+    const copy = await sheetCopies.ensureFresh({ connectionId, spreadsheet, tab });
+    const result = await registerLocalFile(copy.localPath, app.getPath('userData'));
+    if (!result.success) return result;
+    return { ...result, filePath: copy.localPath, freshness: copy.freshness };
+  } catch (error) {
+    console.error('Sheets import error:', error);
+    return { success: false, message: error.message || 'Failed to copy the sheet' };
+  }
+});
 
 // Unified NoSQL transformation handler (routes to the source's document-store connector)
 ipcMain.handle('dbconn:transform-nosql', async (_event, params) => {

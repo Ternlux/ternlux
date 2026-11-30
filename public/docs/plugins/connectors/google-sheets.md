@@ -151,9 +151,23 @@ verifying your project does not cover theirs.
   the container and its tabs are the files. Picking a tab needs that
   picker, so a Sheets source or destination cannot be configured from
   chat.
-- When you point a Data Source node at a tab, the tab is downloaded as
-  CSV to the path you chose and read in place by DuckDB, and it is
-  re-downloaded on every run — so the data is never a frozen snapshot.
+- When you point a Data Source node at a tab, the tab is copied as CSV
+  into Ternlux's own app data (`sheet-copies` in the app's data folder —
+  nothing is saved in your folders) and read in place by DuckDB. It is
+  re-downloaded on every run, so the data is never a frozen snapshot.
+- Everywhere else — the chat assistant, the MCP server, the Data Explorer,
+  `find_files` / `search_files` — the copy is checked before it is read:
+  one Drive call asks when the spreadsheet was last edited, and the tab is
+  downloaded again only if it changed. Checks within 30 seconds reuse the
+  last answer. If Google cannot be reached, the last copy is used and the
+  answer says it may be out of date.
+- In the chat, a Google Sheets connection can be queried with real SQL:
+  the assistant names a spreadsheet (from `get_tables`, or a link you
+  paste) and a tab, the tab is copied locally the same way, and the SQL
+  runs on the copy with every row and real column types. Answers built on
+  a sheet say which sheet, when it was last edited, and when it was read.
+- Deleting a connection made from a tab deletes the copy Ternlux kept for
+  it.
 - As an Output destination a tab keeps its rows between runs, so it is
   one of the destinations that offers a write mode: append, or clear the
   tab first.
