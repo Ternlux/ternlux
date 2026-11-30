@@ -2,6 +2,7 @@ import React, { useState, useCallback, useEffect } from 'react';
 import WorkflowsTab from './WorkflowsTab';
 import ConnectionsTab from './ConnectionsTab';
 import ExecutionTab from './ExecutionTab';
+import DashboardsTab from '../Dashboards/DashboardsTab';
 import Settings from '../Settings/Settings';
 import FeedbackModal from '../Feedback/FeedbackModal';
 import { C, SANS } from './_designShared';
@@ -19,6 +20,19 @@ const Workflows = ({
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState('account');
+  // Opens a saved dashboard in the Dashboards tab (ternlux:open-dashboard, detail.id).
+  const [openDashboardId, setOpenDashboardId] = useState(null);
+  useEffect(() => {
+    const onOpen = (e) => {
+      const id = e && e.detail && e.detail.id;
+      if (!id) return;
+      setOpenDashboardId(id);
+      setActiveTab('dashboards');
+    };
+    window.addEventListener('ternlux:open-dashboard', onOpen);
+    return () => window.removeEventListener('ternlux:open-dashboard', onOpen);
+  }, []);
+  const clearOpenDashboard = useCallback(() => setOpenDashboardId(null), []);
 
   // Deeply nested components can request Settings via this window event
   // instead of prop drilling.
@@ -197,6 +211,9 @@ const Workflows = ({
         onFilesDropped={handleFilesDropped}
         liveBuild={liveBuild}
       />
+    ) },
+    { id: 'dashboards',  label: 'Dashboards',  render: () => (
+      <DashboardsTab openId={openDashboardId} onOpenHandled={clearOpenDashboard} />
     ) },
     { id: 'connections', label: 'Connections', render: () => (
       <ConnectionsTab

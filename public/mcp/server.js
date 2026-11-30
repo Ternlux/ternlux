@@ -79,6 +79,11 @@ function instructionsFor(names) {
     parts.push('list_workflows, get_workflow and list_executions show the user\'s workflows and their runs;'
       + ' list_docs and read_doc explain how Ternlux works — read them for how-to questions.');
   }
+  if (has('list_dashboards')) {
+    parts.push(has('get_dashboard')
+      ? 'list_dashboards and get_dashboard read the user\'s dashboards: KPIs, charts, findings, data and the analysis code.'
+      : 'list_dashboards names the user\'s dashboards; reading their numbers needs data access.');
+  }
   if (!has('run_query')) {
     parts.push('This access level shows names and columns only, not rows. If the user wants data read, tell them'
       + ' to allow it in Ternlux \u2192 Settings \u2192 MCP server.');

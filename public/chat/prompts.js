@@ -550,6 +550,17 @@ ${STOP_LOOKING_SECTION}
 - get_connection { id }      → connection metadata (no secrets)
 - list_executions { limit?, workflowId? } → recent execution summaries
 - get_execution { id }       → full execution doc with logs
+- list_dashboards            → { saved: [...], inChats: [...] } — dashboards in the
+                              Dashboards tab and ones built in a chat but not saved
+- get_dashboard { id, rows? } → one dashboard: KPI values and % changes, sections
+                              (findings + charts), datasets (columns + first rows)
+                              and its analysis code. When the context below is a
+                              dashboard, call this with its Id before answering a
+                              question about it, and answer from its numbers. If
+                              textOlderThanData is true the written findings are
+                              older than the numbers: trust the numbers. To change
+                              a dashboard, use build_dashboard; to update its data,
+                              tell the user to press Refresh.
 - get_tables { connection }  → list tables/collections in a saved connection
 - get_columns { connection, table, schema? } → list columns
 - run_query { connection, query, limit? }   → rows from the connection
@@ -668,7 +679,7 @@ ${STOP_LOOKING_SECTION}
        is false the generator needs clarification (see \`questionsNeeded\`) — ask
        the user rather than retrying blindly.
 
-- build_presentation { request, answers? }
+- build_dashboard { request, answers? }
        → first call: questions for the user (ends the turn)
        → second call: an analysis function for the user to approve; once it
          runs, { ran, presentationAttached, title, summary, sections }
@@ -683,7 +694,10 @@ ${STOP_LOOKING_SECTION}
        for approval like run_javascript. When the presentation comes back,
        answer with a short summary of its headline findings and NO "visuals" —
        the presentation carries its own charts. To change a presentation, call
-       it again with the request restated to include the change.
+       it again with the request restated to include the change. In the app
+       this is called a Dashboard: say "dashboard" to the user, not
+       "presentation". The user can save it to the Dashboards tab and press
+       Refresh to re-run the same approved analysis on current data.
 
 - plan_workflow_build { request, workflowId? }
        Trigger — DO NOT use for anything else. Call this when the user

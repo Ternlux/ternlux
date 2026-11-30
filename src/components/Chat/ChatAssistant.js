@@ -1265,7 +1265,7 @@ const StepBubble = ({ m, activeApprovalMsgId, onApproveCode, onDeclineCode }) =>
             onDecline={() => onDeclineCode && onDeclineCode(m)}
             {...(m.approval.kind === 'presentation' ? {
               approveLabel: 'Run analysis',
-              note: 'Runs locally and read-only, then writes the presentation from what it returns. Sending a new message cancels it.',
+              note: 'Runs locally and read-only, then builds the dashboard from what it returns. Refresh runs this same code again later. Sending a new message cancels it.',
             } : {})}
           />
         )}
@@ -2004,7 +2004,11 @@ const Bubble = ({ m, onAction, onEdit, onRetry, onContinue, onApproveCode, onDec
             <VisualsPanel visuals={m.visuals} />
           )}
           {!isUser && !m.error && m.presentation && (
-            <PresentationCard presentation={m.presentation} />
+            <PresentationCard
+              presentation={m.presentation}
+              onChange={(next) => onAction && onAction('update-presentation', next, m.id)}
+              onRemove={async () => onAction && onAction('remove-presentation', null, m.id)}
+            />
           )}
           {!isUser && m.invalidJson && (
             <InvalidResponsePanel raw={m.invalidJson} />
@@ -3981,6 +3985,16 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
   // the card in place.
   const handlePlanAction = useCallback(async (action, plan, msgId) => {
     if (!msgId) return;
+    // A dashboard in this message was refreshed: keep its new numbers.
+    if (action === 'update-presentation') {
+      if (plan && Array.isArray(plan.sections)) patchMessage(msgId, { presentation: plan });
+      return;
+    }
+    // Delete in the dashboard popup: take it off this message (a saved copy stays).
+    if (action === 'remove-presentation') {
+      patchMessage(msgId, { presentation: null });
+      return;
+    }
     if (action === 'cancel-plan') {
       patchMessage(msgId, { planStatus: { kind: 'cancelled', message: 'Plan discarded.' } });
       // Cancelling ends a parked build, so whatever it managed to build moves
@@ -4476,7 +4490,7 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
     // A node this turn built, waiting on the user's "Run this node". Appended
     // once the turn is over so it sits under the answer that describes it.
     let pendingNodeRun = null;
-    // A presentation an approved build_presentation run produced this turn. It
+    // A presentation an approved build_dashboard run produced this turn. It
     // goes onto the answer bubble; the scratchpad keeps only its outline.
     let turnPresentation = null;
     // Config this turn has already applied to the focused node, kept locally so
@@ -4770,7 +4784,7 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
           // waiting on — success or failure, it learns what actually
           // happened and carries on from there.
           const slot = scratchpad[scratchpad.length - 1];
-          const codeTool = pa.kind === 'presentation' ? 'build_presentation' : 'run_javascript';
+          const codeTool = pa.kind === 'presentation' ? 'build_dashboard' : 'run_javascript';
           const isSlot = (a, i, list) => (a.id === pa.actionId
             || (!list.some((x) => x.id === pa.actionId) && a.tool === codeTool));
           const action = slot?.actions?.find(isSlot);

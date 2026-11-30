@@ -153,8 +153,9 @@ test('schema access: connections, tables, columns and file names, but no rows', 
   setAccess('schema');
   assert.deepStrictEqual(mcp._test.toolsNow().map((t) => t.name).sort(), [
     'find_files', 'get_columns', 'get_connection', 'get_tables', 'get_workflow', 'get_workflow_nodes',
-    'list_connections', 'list_docs', 'list_executions', 'list_workflows', 'read_doc',
+    'list_connections', 'list_dashboards', 'list_docs', 'list_executions', 'list_workflows', 'read_doc',
   ]);
+  assert.ok(!tool('get_dashboard'), 'dashboard numbers are data');
   const listed = await tool('list_connections').run({});
   assert.deepStrictEqual(listed.map((c) => [c.name, !!c.folder]), [['projects', true], ['warehouse', false]]);
   assert.ok(!JSON.stringify(listed).includes('never-shown'), 'no credentials');

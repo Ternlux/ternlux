@@ -1,7 +1,8 @@
-# Presentation skill
+# Presentation skill (Dashboards)
 
 A **chat** skill: the main chat assistant uses it to turn saved data into a
-dashboard presentation of headline numbers, charts and written findings.
+**dashboard** of headline numbers, charts and written findings. In the app it is
+called a Dashboard; inside the code the tool is still `build_dashboard`.
 Node builders never see it. Transformer and Join nodes cannot pick it, and
 the workflow builder does not offer it.
 
@@ -20,7 +21,10 @@ they help.
 2. **One analysis function, which you approve.** From your answers, the
    [JavaScript Executor](javascript-executor.md) writes one function that
    reads your connections and returns named datasets: totals, trends,
-   breakdowns, top-N lists. As with any generated code in the chat, you see
+   breakdowns, top-N lists. Its time windows are computed from the day it runs
+   (`CURRENT_DATE`, `now()`, `new Date()`), never from a hard-coded date, so the
+   same code gives current numbers when it is run again. A fixed period you ask
+   for ("2024 only") stays fixed. As with any generated code in the chat, you see
    the code and approve it before it runs. It runs **read-only** (a query
    that would change data is blocked) and saves nothing.
 3. **The write-up.** The datasets go to one more AI call, which writes the
@@ -29,31 +33,57 @@ they help.
    from the data, not from the model. Where the data cannot answer part of
    the request, the section says so.
 
-The analysis runs once per presentation. To change one, ask for the change.
-The assistant builds the presentation again, which means a new round of
-questions and a new approval.
+To change a dashboard, ask for the change. The assistant builds it again, which
+means a new round of questions and a new approval.
+
+## Refresh
+
+**Refresh** runs the analysis you approved again, read-only, on current data,
+with no AI call and no new approval. The layout stays; the KPIs, charts and
+tables are redrawn from the new datasets.
+
+- Only code you approved on this computer can be refreshed. When you approve an
+  analysis, Ternlux signs its code with a key kept in your app data
+  (`dashboard-signing.key`); Refresh refuses code whose signature does not match.
+- The written text (summary, headings, insights) is not rewritten. After a
+  refresh changes the numbers, the dashboard shows a notice that the text is
+  from the day it was built. Ask the assistant to rebuild it for new text.
+- Dashboards made before Refresh existed have no saved analysis; their Refresh
+  button is disabled.
+
+## Dashboards tab
+
+**Save to Dashboard** on the chat card copies the dashboard into the
+**Dashboards** tab (next to Workflows). Saved dashboards are stored locally in
+`ternlux-dashboards.db` in your app data. Saving the same chat dashboard again
+updates the saved copy, and a refresh in the chat updates it too.
 
 ## What you get
 
-A card in the chat with the title and a few headline numbers. **Open
-presentation** shows it full-screen:
+Under the answer, a card with the title, a few headline numbers and when the
+data was pulled, and one button: **Save to Dashboard**. Click the card to open
+the dashboard in a popup (the Dashboards tab opens its cards the same way). The
+popup has **Refresh** and a **⋮** menu with:
 
-- **Dashboard.** The executive summary and headline numbers, then each
-  section's narrative, key insights and charts in a grid.
 - **Present.** The cover first, then one section per screen. Use the arrow
   keys to move and Esc to leave.
-- **Export PDF.** Saves the dashboard as a landscape PDF, one section per
-  page.
+- **Delete.** In the Dashboards tab it deletes the saved dashboard; in the chat
+  it removes the dashboard from that conversation (a saved copy stays).
 
-Chart types: bar, horizontal bar, stacked bar, line, area, pie, doughnut,
-scatter and table. Above six series (three for scatter) or six slices, the
-rest are grouped as "Other".
+Visual types: bar, horizontal bar, stacked bar, line, area, pie, doughnut,
+scatter, table, funnel, waterfall, heatmap, leaderboard, segmented bar,
+treemap, dumbbell (before vs after), goal (progress to target), small
+multiples, histogram and key values. Above six series (three for scatter) or
+six slices, the rest are grouped as "Other".
+
+KPI tiles can also show the change against the previous period (green or red
+depending on whether up is good), a sparkline, and progress toward a target.
 
 There is no fixed size. A presentation usually has 4–8 sections with 1–3
 charts each, and can have more when the request needs it.
 
-The presentation, including its data, is saved with the chat. Reopening it
-later shows the same numbers and does not run the analysis again.
+The dashboard, including its data and its approved analysis, is saved with the
+chat. Reopening it shows the last numbers; only Refresh runs the analysis again.
 
 ## Requirements
 

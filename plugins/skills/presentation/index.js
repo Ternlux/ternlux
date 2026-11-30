@@ -3,7 +3,7 @@
  *
  * Builds a dashboard-style presentation from the user's data, in the main chat
  * only (category 'chat' — the transformer / join builders never see it). The
- * chat assistant's build_presentation tool drives three stages:
+ * chat assistant's build_dashboard tool drives three stages:
  *
  *   1. clarify  — one AI call turns the brief + connection catalogue into a few
  *                 questions for the user. Always asked before any code is written.
@@ -32,8 +32,15 @@ const TYPICAL_VISUALS_PER_SECTION = '1–3';
 // are kept and charted.
 const WRITER_SAMPLE_ROWS = 50;
 
-const VISUAL_TYPES = ['bar', 'hbar', 'stacked_bar', 'line', 'area', 'pie', 'doughnut', 'scatter', 'table'];
-const FORMATS = ['number', 'integer', 'currency', 'percent'];
+const VISUAL_TYPES = [
+  'bar', 'hbar', 'stacked_bar', 'line', 'area', 'pie', 'doughnut', 'scatter', 'table',
+  'funnel', 'waterfall', 'heatmap', 'leaderboard', 'segmented_bar', 'treemap',
+  'dumbbell', 'goal', 'small_multiples', 'histogram', 'key_values',
+];
+// Visuals that cannot draw without a `series` column, or without two measures.
+const NEEDS_SERIES = new Set(['heatmap', 'small_multiples']);
+const NEEDS_TWO_Y = new Set(['dumbbell', 'goal']);
+const FORMATS = ['number', 'integer', 'currency', 'percent', 'ratio'];
 const AGGS = ['sum', 'avg', 'min', 'max', 'count', 'first', 'last'];
 
 module.exports = {
@@ -49,7 +56,8 @@ module.exports = {
     capabilities: [
       'Asks clarifying questions before writing any code',
       'One AI-written analysis function over any saved connection (javascript-executor ctx)',
-      'Dashboard of KPIs, bar / line / area / pie / doughnut / scatter / table visuals',
+      'Dashboard of KPIs (with change, sparkline and target) and 20 visual types',
+      'Refresh re-runs the approved analysis on current data',
       'Written executive summary and per-section findings',
       'Present mode and PDF export',
     ],
@@ -61,7 +69,7 @@ module.exports = {
   // A chat skill has no node to execute. Present so the plugin interface is met.
   execute: async () => ({
     success: false,
-    message: 'The presentation skill runs from the chat assistant (build_presentation), not from a workflow node.',
+    message: 'The presentation skill runs from the chat assistant (build_dashboard), not from a workflow node.',
   }),
 
   getJsSkill,
@@ -69,7 +77,10 @@ module.exports = {
   buildAnalysisRequest,
   normalizeDatasets,
   writePresentation,
+  refreshPresentation,
+  rewriteText,
   summarizeForModel,
+  _test: { cleanVisual, cleanKpi, buildWriterPrompt, buildRewritePrompt, schemaBlock, VISUAL_TYPES },
 
   metadata: {
     displayName: 'Presentation',
@@ -150,8 +161,32 @@ Return JSON only, no markdown:
  * response format) is the JS skill's own; this only says what to compute and
  * what shape to return.
  */
-function buildAnalysisRequest({ request, answers, conversation = '' }) {
+function schemaBlock(schema) {
+  if (!Array.isArray(schema) || !schema.length) {
+    return `No schema was looked up for this brief. Before relying on a column, read it with
+ctx.getColumns(connection, table); if a column the brief needs is missing, throw an Error
+that lists the columns that do exist. Never guess a column name or a status value.`;
+  }
+  const json = (v) => JSON.stringify(v, (k, x) => (typeof x === 'bigint' ? Number(x) : x));
+  return `The tables this brief names, read just now. Use these EXACT table and column names
+and the value formats the samples show (status words, date formats). Never guess a name
+that is not listed; if the brief needs something these tables do not have, throw an Error
+saying what is missing.
+
+${schema.map((s) => [
+    `## ${s.connection} → ${s.table}`,
+    s.error ? s.error : `columns: ${s.columns.join(', ') || '(none)'}`,
+    s.sample && s.sample.length ? `sample rows: ${json(s.sample)}` : null,
+  ].filter(Boolean).join('\n')).join('\n\n')}`;
+}
+
+function buildAnalysisRequest({ request, answers, conversation = '', schema = [] }) {
   return `Compute the data behind an analytical presentation (a dashboard report).
+
+# Schema
+
+${schemaBlock(schema)}
+
 
 Presentation brief: ${request}
 
@@ -181,9 +216,46 @@ DATASETS, one per thing the presentation will show:
 - Time series: one row per period, sorted by period.
 - Comparing several series (e.g. revenue per region per month) can be long format
   (month, region, revenue) — the chart pivots it.
+- One dataset per chart. A breakdown "by store and by channel" is two datasets
+  (one by store, one by channel), not one store × channel cross-tab — a chart
+  needs one row per bar or point. Comparing periods side by side is one row per
+  category with a column per period (store, revenue_this_week, revenue_last_week).
+- Rates and shares: return them as 0–1 fractions and name them so (refund_rate).
+- Always add a one-row dataset named data_coverage for the main table: its
+  earliest and latest date/timestamp and its row count (first_date, last_date,
+  row_count). A window that falls outside the data then reads as "the data ends
+  on …", not as a real zero.
 - Typically 4–10 datasets. Compute what the brief and answers ask for, plus what
   a reader would need to understand it (totals, trend, main breakdowns).
 - Do not catch errors to return empty datasets — let a failing query throw.
+
+DATES ARE RELATIVE TO THE RUN. The user can press Refresh to run this same
+function again later, so it must produce today's numbers every time:
+- Compute every time window from the current date at run time — in SQL with the
+  database's own CURRENT_DATE / NOW() / GETDATE() / date_trunc, or in JavaScript
+  with new Date(). "Last 12 months" means the 12 months before the day it runs.
+- Never write today's date, this year, or a period's end as a literal
+  ('2025-06-30', 2025, "WHERE month <= '2025-05'").
+- Use fixed literal dates only when the user asked for a fixed period ("2024
+  only", "Q1 2023"); those stay fixed on every refresh.
+- Descriptions say the window in relative words too ("Revenue per month, last
+  12 months"), not as dates.
+- For a change-vs-previous figure, compute both periods in the same run (e.g. a
+  totals row with revenue and revenue_previous) so a refresh moves both.
+
+PERIODS AND SQL THAT RUNS FIRST TIME. The code is approved once and cannot be
+tried out beforehand, so keep every query plain:
+- Periods can overlap ("this week to date", "same weekdays last week", "last week
+  in full"). Compute each period on its own — SUM(...) FILTER (WHERE ...) per
+  period, or one SELECT per period joined with UNION ALL. Never label rows with a
+  CASE that puts each row in only one period: overlapping periods lose rows.
+- Work out the window bounds first, as constants: either compute them in
+  JavaScript (new Date()) and put them in the SQL as timestamp literals, or use a
+  one-row CTE joined with CROSS JOIN and filter in WHERE. No correlated or
+  LATERAL joins, and no LEFT JOIN whose ON clause refers to another FROM item.
+- To fill missing days, build the day list in its own CTE (generate_series(...)
+  AS g(day)) and LEFT JOIN the per-day totals CTE to it on the day column only.
+- Run a SQL dialect the connection supports (DuckDB for local files and folders).
 - In the JSON response, "targetColumns" is [{"name":"name"},{"name":"description"},{"name":"rows"}].`;
 }
 
@@ -289,12 +361,25 @@ ${datasets.map(datasetBlock).join('\n\n')}
 - Every claim and number in the text must come from the datasets above. If the
   data cannot answer part of the brief (an empty dataset, a missing breakdown),
   say so plainly in that section — never invent figures.
+- When a period comes back empty or zero and data_coverage shows the data ends
+  before (or starts after) that period, say that in the summary and the section:
+  "The file's latest transaction is …, so last week has no data" — not "sales
+  were zero".
 - Lead with the finding, not the method: "EMEA grew 18% and now leads revenue",
   not "This chart shows revenue by region".
 - Typically ${TYPICAL_SECTIONS} sections with ${TYPICAL_VISUALS_PER_SECTION} visuals each. Use more when
   the brief and the data genuinely call for it, fewer when they do not.
 - Charts draw their numbers from the dataset you name — you choose the columns,
   never the values.
+- Refresh re-runs the analysis on newer data. The summary, section headings,
+  narratives and insights are then rewritten from the new numbers; everything
+  else stays as written. So the title, subtitle, KPI labels and notes, and visual
+  titles and subtitles are NEUTRAL LABELS: they name what is shown, never a
+  figure, a leader, a direction or a date ("Revenue by store, this week vs last
+  week" — not "ST-004 leads", "Revenue fell 22%" or "ending November 25"). A
+  fixed period the user asked for ("2024 only") may be named anywhere.
+- Section headings carry the finding ("ST-004 drives most of the drop") and are
+  rewritten on refresh; they still never contain a calendar date.
 
 # Visual rules
 
@@ -305,13 +390,30 @@ ${datasets.map(datasetBlock).join('\n\n')}
     pie / doughnut — share of a whole, at most 6 slices; otherwise use bar
     scatter      — relationship between two numeric columns
     table        — exact values, detail lists
+    funnel       — ordered stages and how many reach each (x stage, y count); shows
+                   the step-to-step conversion
+    waterfall    — how a start value becomes an end value through + / − changes
+                   (x step, y signed change; rows in order)
+    heatmap      — a value across two categories, e.g. weekday × hour or cohort ×
+                   month (x one category, series the other, y the value)
+    leaderboard  — a ranked top-N list with inline bars (x name, y value)
+    segmented_bar — one 100% bar of what a total is made of (x part, y value)
+    treemap      — share of a whole with many parts (x part, y value, up to ~30)
+    dumbbell     — before vs after per category (x category, y [before, after])
+    goal         — progress toward a target per row (x name, y [actual, target])
+    small_multiples — one small line chart per series value, same scale (x period,
+                   series the group, y the value); better than a line with 6+ lines
+    histogram    — how a numeric column is distributed (y [the column], x unused);
+                   the rows are the raw values, binned when drawn
+    key_values   — a few labelled figures from one row (y the columns to show)
 - x: the category / period column. y: an array of 1+ numeric columns.
 - series (optional): a column whose values become separate series, for long-format
   data (e.g. x "month", y ["revenue"], series "region"). At most 6 series.
 - Never mix two measures of different scale on one chart — use two visuals.
 - width: "full" | "half" | "third" — a 12-column grid row. Trends usually full or
   half; small breakdowns third.
-- format: ${FORMATS.join(' | ')} (percent means the value is already 0–100). Add
+- format: ${FORMATS.join(' | ')} (percent means the value is already 0–100; ratio
+  means a 0–1 fraction, shown as a percent — use it for rates and shares). Add
   "currency": "USD" (ISO code) for money. When columns differ (a table of units
   and revenue), give each its own: "formats": { "units": "integer", "revenue": "currency" }.
 - sort: "desc" | "asc" | "none" (by the first y column); limit: top N rows to show.
@@ -321,7 +423,21 @@ ${datasets.map(datasetBlock).join('\n\n')}
 The headline numbers across the top — usually 3–6. Each is computed from a dataset:
 { "label": "Total revenue", "dataset": "kpi_totals", "column": "revenue",
   "agg": ${AGGS.map((a) => `"${a}"`).join(' | ')}, "format": "currency", "currency": "USD",
-  "note": "Jan–Dec 2025" }
+  "note": "Last 12 months" }
+Optional, when the data has them:
+- "compare": "revenue_previous" — a column in the same dataset holding the same
+  measure one period earlier; the tile shows the % change. "goodWhen": "up" | "down"
+  ("down" for costs, churn, errors).
+- "trend": { "dataset": "revenue_by_month", "x": "month", "y": "revenue" } — a
+  sparkline under the number.
+- "target": 50000 or "targetColumn": "revenue_target" — a progress bar to the target.
+Refresh re-runs the analysis on newer data and keeps this text, so the title,
+subtitle, KPI labels and notes, section headings and visual titles name periods
+relatively ("Last 30 days", "This quarter") and NEVER contain a calendar date,
+month name or year taken from the data or from today (not "ending November 25,
+2026", not "Mar 2025 peak"). Exact dates belong only in the summary, narrative
+and insights, which are dated as written. A fixed period the user asked for
+("2024 only") may be named anywhere.
 
 # Response — JSON only, no markdown fences
 
@@ -360,10 +476,17 @@ function cleanVisual(v, byName) {
   if (!ds) return null;
   const cols = new Set(ds.columns.map((c) => c.name));
   let type = pick(v.type, VISUAL_TYPES, 'bar');
-  const x = cols.has(v.x) ? v.x : (ds.columns.find((c) => c.type !== 'number') || ds.columns[0] || {}).name || null;
+  // A histogram bins one column and key_values lists one row: neither has an x.
+  const noX = type === 'histogram' || type === 'key_values';
+  const x = noX ? null
+    : cols.has(v.x) ? v.x
+      // A goal over a one-row totals dataset has no label column; never take a measure as its x.
+      : (ds.columns.find((c) => c.type !== 'number') || (type === 'goal' ? {} : ds.columns[0]) || {}).name || null;
   const y = (Array.isArray(v.y) ? v.y : [v.y]).filter((c) => cols.has(c) && c !== x);
   const series = cols.has(v.series) && v.series !== x ? v.series : null;
   if (type !== 'table' && y.length === 0) type = 'table';
+  if (NEEDS_SERIES.has(type) && !series) type = type === 'heatmap' ? 'table' : 'line';
+  if (NEEDS_TWO_Y.has(type) && y.length < 2) type = 'hbar';
   return {
     type,
     title: str(v.title) || ds.description || ds.name,
@@ -400,14 +523,28 @@ function cleanKpi(k, byName) {
     format: pick(k.format, FORMATS, 'number'),
     currency: str(k.currency).toUpperCase() || null,
     note: str(k.note),
+    compare: ds.columns.some((c) => c.name === k.compare && c.type === 'number') ? k.compare : null,
+    goodWhen: k.goodWhen === 'down' ? 'down' : 'up',
+    trend: cleanTrend(k.trend, byName),
+    target: Number.isFinite(Number(k.target)) && Number(k.target) > 0 ? Number(k.target) : null,
+    targetColumn: ds.columns.some((c) => c.name === k.targetColumn && c.type === 'number') ? k.targetColumn : null,
   };
+}
+
+function cleanTrend(t, byName) {
+  if (!t || typeof t !== 'object') return null;
+  const ds = byName.get(t.dataset);
+  if (!ds) return null;
+  const has = (c, type) => ds.columns.some((col) => col.name === c && (!type || col.type === type));
+  if (!has(t.y, 'number')) return null;
+  return { dataset: ds.name, x: has(t.x) ? t.x : null, y: t.y };
 }
 
 /**
  * Stage 3. Returns the presentation the chat renders: the writer's layout plus
  * the datasets it points at.
  */
-async function writePresentation({ request, answers, conversation = '', datasets, helpers }) {
+async function writePresentation({ request, answers, conversation = '', datasets, helpers, analysis = null }) {
   const js = getJsSkill(helpers);
   const raw = await helpers.callAI(buildWriterPrompt({ request, answers, conversation, datasets }), { maxTokens: 8192 });
   let parsed;
@@ -426,15 +563,122 @@ async function writePresentation({ request, answers, conversation = '', datasets
       visuals: (Array.isArray(s.visuals) ? s.visuals : []).map((v) => cleanVisual(v, byName)).filter(Boolean),
     }));
 
+  const now = new Date().toISOString();
   return {
-    version: 1,
-    title: str(parsed?.title) || 'Presentation',
+    version: 2,
+    id: require('crypto').randomUUID(),
+    title: str(parsed?.title) || 'Dashboard',
     subtitle: str(parsed?.subtitle),
     summary: str(parsed?.summary),
     kpis: (Array.isArray(parsed?.kpis) ? parsed.kpis : []).map((k) => cleanKpi(k, byName)).filter(Boolean),
     sections,
     datasets: Object.fromEntries(datasets.map((d) => [d.name, d])),
-    createdAt: new Date().toISOString(),
+    createdAt: now,
+    refreshedAt: now,
+    textWrittenAt: now,
+    // The function the user approved. Refresh runs exactly this again — the
+    // layout above stays, only the datasets are replaced.
+    analysis: analysis && typeof analysis.code === 'string'
+      ? { code: analysis.code, explanation: str(analysis.explanation), approvedAt: now }
+      : null,
+  };
+}
+
+/**
+ * Re-run a presentation's approved analysis and swap in the new datasets. The
+ * written layout is kept as it is; a visual whose dataset no longer comes back
+ * shows "No data". `run(code)` executes the code read-only and returns its output.
+ */
+async function refreshPresentation(presentation, run, { rewrite = null } = {}) {
+  const code = presentation && presentation.analysis && presentation.analysis.code;
+  if (!code) throw new Error('This dashboard has no saved analysis to re-run. Ask the assistant to build it again.');
+  const datasets = normalizeDatasets(await run(code));
+  const next = Object.fromEntries(datasets.map((d) => [d.name, d]));
+  const rowsOf = (all) => JSON.stringify(Object.values(all || {}).map((d) => [d.name, d.rows]));
+  const refreshed = {
+    ...presentation,
+    datasets: next,
+    refreshedAt: new Date().toISOString(),
+  };
+  // The written text (summary, headings, narratives, insights) was written from
+  // the earlier numbers. When they changed, the AI rewrites it from the new ones;
+  // without an AI provider (or if that call fails) the old text stays and the
+  // viewer says it is older than the numbers.
+  const changed = rowsOf(presentation.datasets) !== rowsOf(next);
+  if (!changed && !presentation.textStale) return { ...refreshed, textStale: false };
+  if (!rewrite) return { ...refreshed, textStale: true };
+  try {
+    return { ...(await rewrite(refreshed)), textStale: false, textError: null };
+  } catch (err) {
+    return { ...refreshed, textStale: true, textError: String(err && err.message ? err.message : err).slice(0, 160) };
+  }
+}
+
+/**
+ * Rewrite a refreshed dashboard's prose from its current datasets: the summary
+ * and each section's heading, narrative and insights. The layout — KPIs, visuals,
+ * title, labels — is not touched, so every chart still points where it did.
+ */
+function buildRewritePrompt(presentation) {
+  const datasets = Object.values(presentation.datasets || {});
+  const layout = (presentation.sections || []).map((s, i) => ({
+    section: i + 1,
+    current_heading: s.heading,
+    shows: (s.visuals || []).map((v) => `${v.title} (${v.type} of ${v.dataset})`),
+  }));
+  return `You are updating the written text of an existing data dashboard in Ternlux. Its
+analysis was just re-run on newer data; the numbers below are the current ones.
+Rewrite the text so every figure, comparison and direction matches THESE datasets.
+
+Dashboard: "${presentation.title}"${presentation.subtitle ? ` — ${presentation.subtitle}` : ''}
+KPIs shown: ${(presentation.kpis || []).map((k) => `${k.label} (${k.dataset}.${k.column})`).join('; ') || '(none)'}
+
+# Current datasets
+
+${datasets.map(datasetBlock).join('\n\n')}
+
+# Sections, in order (keep the same number and order)
+
+${JSON.stringify(layout, null, 1)}
+
+# Rules
+
+- Every number and claim must come from the datasets above. Never reuse a figure
+  from the old text unless the data still says it. If a section's data is empty,
+  say so plainly; if data_coverage shows the data ends before a period, say that.
+- Lead with the finding. Same tone and length as a short business report.
+- Headings carry the finding but no calendar date. Dates may appear in the
+  summary, narrative and insights.
+
+# Response — JSON only, no markdown fences
+
+{
+  "summary": "Executive summary, 2–4 sentences with the key numbers.",
+  "sections": [ { "heading": "...", "narrative": "1–3 short paragraphs", "insights": ["...", "..."] } ]
+}`;
+}
+
+async function rewriteText({ presentation, helpers }) {
+  const js = getJsSkill(helpers);
+  const raw = await helpers.callAI(buildRewritePrompt(presentation), { maxTokens: 4096 });
+  const parsed = js.parseJson(raw);
+  const out = Array.isArray(parsed && parsed.sections) ? parsed.sections : [];
+  if (!str(parsed && parsed.summary) && !out.length) throw new Error('the AI returned no text');
+  return {
+    ...presentation,
+    summary: str(parsed.summary) || presentation.summary,
+    sections: (presentation.sections || []).map((s, i) => {
+      const t = out[i] && typeof out[i] === 'object' ? out[i] : null;
+      if (!t) return s;
+      const insights = (Array.isArray(t.insights) ? t.insights : []).map(str).filter(Boolean);
+      return {
+        ...s,
+        heading: str(t.heading) || s.heading,
+        narrative: str(t.narrative) || s.narrative,
+        insights: insights.length ? insights : s.insights,
+      };
+    }),
+    textWrittenAt: new Date().toISOString(),
   };
 }
 
@@ -451,7 +695,8 @@ function summarizeForModel(presentation) {
     summary: presentation.summary,
     sections: presentation.sections.map((s) => ({ heading: s.heading, insights: s.insights })),
     datasets: Object.values(presentation.datasets).map((d) => ({ name: d.name, rowCount: d.rows.length })),
-    note: 'The presentation is attached to your answer as a card the user opens full-screen. '
+    note: 'The dashboard is attached to your answer as a card the user opens full-screen or saves to the '
+      + 'Dashboards tab. Call it a dashboard, not a presentation. '
       + 'Answer with a short summary of the headline findings. Do not add "visuals" — the '
       + 'presentation already carries its charts.',
   };

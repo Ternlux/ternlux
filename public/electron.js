@@ -641,7 +641,7 @@ ipcMain.handle('db-credentials:delete', (_event, { connectionId }) => {
 // ---------------------------------------------------------------------------
 
 const _dbs = {};
-const VALID_COLLECTIONS = ['workflows', 'connections', 'executions', 'chatSessions', 'workflowHistory'];
+const VALID_COLLECTIONS = ['workflows', 'connections', 'executions', 'chatSessions', 'workflowHistory', 'dashboards'];
 
 // NeDB forbids object KEYS that contain a "." (it reserves the dot for
 // dot-notation queries) and throws "Field names cannot contain a .". Workflow
@@ -2357,6 +2357,24 @@ require('./imports/sheetCopies').configure({
 
 // MCP server — a read-only data surface for AI clients outside the app.
 // Off until the user turns it on; see public/mcp.
+// ── Saved dashboards (the Dashboard tab) ─────────────────────────────────────
+const { registerDashboards, createSigner, signPresentation } = require('./dashboards/store');
+let _dashboardSigner = null;
+function dashboardSigner() {
+  if (!_dashboardSigner) _dashboardSigner = createSigner(path.join(app.getPath('userData'), 'dashboard-signing.key'));
+  return _dashboardSigner;
+}
+registerDashboards({
+  ipcMain,
+  getDb,
+  signer: { sign: (c) => dashboardSigner().sign(c), verify: (c, s) => dashboardSigner().verify(c, s) },
+  refreshPresentation: async (presentation) => {
+    const helpers = await buildSkillHelpers();
+    const next = await chatAssistant.refreshPresentation({ presentation, helpers });
+    return next;
+  },
+});
+
 const mcpServer = require('./mcp').registerMcp({
   ipcMain,
   buildHelpers: () => buildSkillHelpers(),
@@ -3033,6 +3051,9 @@ ipcMain.handle('chat:run-approved-javascript', async (_event, { runToken, provid
     if (!runToken) return { success: false, message: 'runToken is required' };
     const helpers = await buildSkillHelpers();
     const result = await chatAssistant.runApprovedJavascript({ runToken, helpers, provider });
+    // A dashboard's analysis is signed here, so Refresh can later re-run exactly
+    // the code this click approved and nothing else (public/dashboards/store.js).
+    if (result && result.__presentation) signPresentation(result.__presentation, dashboardSigner());
     return { success: true, result };
   } catch (err) {
     console.error('[chat:run-approved-javascript]', err);

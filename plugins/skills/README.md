@@ -206,7 +206,7 @@ To contribute a skill to Ternlux:
 
 A skill with `category: 'chat'` is used only by the main chat assistant, through a
 tool of its own, and is never offered to TransformerNodeChat or JoinNodeChat. See
-`plugins/skills/presentation/` (the `build_presentation` tool).
+`plugins/skills/presentation/` (the `build_dashboard` tool).
 
 ## Available Skills
 

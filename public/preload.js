@@ -669,7 +669,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('chat:discard-javascript', { runToken }),
 
     /**
-     * Print the open presentation (build_presentation) to a PDF the user picks.
+     * Print the open presentation (build_dashboard) to a PDF the user picks.
      * Returns { success, filePath } or { success: false, canceled | message }.
      */
     exportPresentationPdf: ({ title } = {}) =>
@@ -678,6 +678,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // input now raises an ordinary clarification through the builder, so its
     // question travels the same path as any other build question and the answer
     // returns via executeBuild / build_* — no separate skill channel.
+  },
+
+  /**
+   * Saved dashboards (the Dashboard tab). Each call answers { success, ... }.
+   * refresh re-runs the dashboard's approved analysis, read-only.
+   */
+  dashboards: {
+    list: () => ipcRenderer.invoke('dashboards:list'),
+    get: (id) => ipcRenderer.invoke('dashboards:get', { id }),
+    findBySource: (presentation) => ipcRenderer.invoke('dashboards:find-by-source', { presentation }),
+    save: ({ presentation, sourceChatId = null }) => ipcRenderer.invoke('dashboards:save', { presentation, sourceChatId }),
+    rename: (id, title) => ipcRenderer.invoke('dashboards:rename', { id, title }),
+    remove: (id) => ipcRenderer.invoke('dashboards:delete', { id }),
+    refresh: (id) => ipcRenderer.invoke('dashboards:refresh', { id }),
+    refreshPresentation: (presentation) => ipcRenderer.invoke('dashboards:refresh-presentation', { presentation }),
   },
 
   /**

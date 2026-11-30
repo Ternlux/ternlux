@@ -1,6 +1,6 @@
 # 07-chat-presentation
 
-**Area:** chat assistant (analyst) — presentation skill (`build_presentation`)
+**Area:** chat assistant (analyst) — presentation skill (`build_dashboard`)
 **Uses:** `products`, `products_store`, `stores`, `employees`
 **Cost:** ~10 chat messages, three generated analyses (two run)
 

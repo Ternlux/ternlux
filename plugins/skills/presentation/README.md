@@ -1,15 +1,15 @@
 # Presentation skill
 
 Builds a dashboard-style presentation from saved data. It is a **chat** skill: the
-main chat assistant uses it through the `build_presentation` tool, and only when
+main chat assistant uses it through the `build_dashboard` tool, and only when
 the user explicitly asks for a presentation, dashboard or report. Transformer and
 Join nodes never see it.
 
 ## Flow
 
-1. **Clarify** — `build_presentation { request }` asks the user 2–5 questions
+1. **Clarify** — `build_dashboard { request }` asks the user 2–5 questions
    (data source, metrics, time range, breakdowns). No code is written yet.
-2. **Analyse** — `build_presentation { request, answers }` has the
+2. **Analyse** — `build_dashboard { request, answers }` has the
    `javascript-executor` skill write one `transform(records, ctx)` function that
    returns named datasets. The user reads and approves it, exactly like
    `run_javascript`. It runs with the same read-only `ctx`.

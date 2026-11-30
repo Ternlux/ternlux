@@ -315,6 +315,26 @@ function lookupTools(helpers) {
       run: look('list_executions'),
     },
     {
+      level: 'schema',
+      name: 'list_dashboards',
+      description: 'Every Ternlux dashboard: saved in the Dashboards tab (`saved`) or built in a chat and not saved '
+        + '(`inChats`) — id, title, section headings, KPI names and when the data was pulled. No values.',
+      inputSchema: obj(),
+      run: look('list_dashboards'),
+    },
+    {
+      level: 'data',
+      name: 'get_dashboard',
+      description: 'One dashboard in full: KPI values and % changes, written findings, charts, each dataset\'s columns '
+        + 'and first rows, and the analysis code behind it. If `textOlderThanData` is true, the findings predate the '
+        + 'current numbers. Needs data access.',
+      inputSchema: obj({
+        id: { type: 'string', description: 'Dashboard id, from list_dashboards.' },
+        rows: { type: 'number', description: 'Rows per dataset. Default 20, max 200.' },
+      }, ['id']),
+      run: look('get_dashboard'),
+    },
+    {
       level: 'data',
       name: 'get_execution',
       description: 'One run in full, including each node\'s logs, row counts and errors. Logs can contain rows, so this '

@@ -651,6 +651,13 @@ function readOnlyHelpers(helpers, provider) {
 
 // Shared tool helpers reused by both agents (read-only lookups).
 const SHARED_TOOLS = {
+  // Dashboards — saved in the Dashboards tab or still in a chat (public/dashboards/lookup.js).
+  async list_dashboards({ getDb }) {
+    return require('../dashboards/lookup').listDashboards(getDb);
+  },
+  async get_dashboard({ getDb }, args) {
+    return require('../dashboards/lookup').getDashboard(getDb, args || {});
+  },
   async list_docs({ docIndex }) {
     return { sections: docIndex };
   },
@@ -964,7 +971,7 @@ async function runApprovedJavascript({ runToken, helpers, provider }) {
     helpers: readOnlyHelpers(helpers, provider),
   });
 
-  // A build_presentation analysis: the rows are datasets, and the run carries on
+  // A build_dashboard analysis: the rows are datasets, and the run carries on
   // into the writer. The model gets the outline; the full presentation rides
   // `__presentation`, which the renderer lifts onto the answer bubble.
   if (entry.presentation) {
@@ -976,6 +983,7 @@ async function runApprovedJavascript({ runToken, helpers, provider }) {
       conversation: entry.presentation.conversation,
       datasets,
       helpers,
+      analysis: { code: entry.transformFunction, explanation: entry.explanation },
     });
     return { ...presentationSkill.summarizeForModel(presentation), __presentation: presentation };
   }
@@ -1152,7 +1160,7 @@ function getPresentationSkill(helpers) {
   return skill;
 }
 
-// build_presentation — the presentation skill, main agent only. Two calls:
+// build_dashboard — the presentation skill, main agent only. Two calls:
 //
 //   { request }           → the skill's clarifying questions, which END the turn
 //                           as the reply (a clarification), so nothing is written
@@ -1179,6 +1187,62 @@ function conversationText(rawHistory, message) {
   return lines.join('\n');
 }
 
+// The real columns (and a few sample rows) of the tables a dashboard brief
+// names, so the analysis code is written against the schema instead of guessing
+// column names and status values. Only connections the brief names are read,
+// and only their tables the brief names (or all of them when there are few).
+const SCHEMA_MAX_TABLES = 12;
+const SCHEMA_MAX_CONNECTIONS = 4;
+const SCHEMA_LOOKUP_MS = 10000;
+const SAMPLE_ROW_TYPES = new Set(['duckdb', 'sqlite', 'postgres', 'postgresql', 'mysql', 'mariadb']);
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, j) => setTimeout(() => j(new Error('timed out')), ms))]);
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function compactColumns(cols) {
+  const list = Array.isArray(cols) ? cols : (Array.isArray(cols?.columns) ? cols.columns : []);
+  return list.map((c) => {
+    if (typeof c === 'string') return c;
+    const name = c.name ?? c.column_name ?? c.columnName ?? c.COLUMN_NAME;
+    const type = c.type ?? c.data_type ?? c.dataType ?? c.DATA_TYPE;
+    return type ? `${name} (${type})` : String(name);
+  }).filter(Boolean);
+}
+
+async function schemaForBrief(helpers, text) {
+  const lc = String(text || '').toLowerCase();
+  const named = (helpers.connections || [])
+    .filter((c) => c && c.name && new RegExp(`(^|[^a-z0-9_])${escapeRe(c.name.toLowerCase())}([^a-z0-9_]|$)`).test(lc))
+    .slice(0, SCHEMA_MAX_CONNECTIONS);
+  const out = [];
+  for (const c of named) {
+    let tables = [];
+    try {
+      tables = ((await withTimeout(helpers.getTables(c.name), SCHEMA_LOOKUP_MS)) || [])
+        .map((t) => (typeof t === 'string' ? t : t?.name)).filter(Boolean);
+    } catch (_) { continue; }
+    const mentioned = tables.filter((t) => {
+      const base = t.toLowerCase().replace(/\.(csv|tsv|json|jsonl|parquet|xlsx?|avro)$/, '');
+      return new RegExp(`(^|[^a-z0-9_])${escapeRe(base)}([^a-z0-9_]|$)`).test(lc);
+    });
+    const pick = mentioned.length ? mentioned : (tables.length <= 6 ? tables : []);
+    for (const t of pick) {
+      if (out.length >= SCHEMA_MAX_TABLES) break;
+      const entry = { connection: c.name, table: t, columns: [], sample: null };
+      try { entry.columns = compactColumns(await withTimeout(helpers.getColumns(c.name, t, null), SCHEMA_LOOKUP_MS)); } catch (err) {
+        entry.error = `columns could not be read: ${err.message}`;
+      }
+      if (SAMPLE_ROW_TYPES.has(String(c.dbType || '').toLowerCase()) && typeof helpers.runQuery === 'function') {
+        try {
+          const rows = await withTimeout(helpers.runQuery(c.name, `SELECT * FROM "${t.replace(/"/g, '""')}" LIMIT 3`), SCHEMA_LOOKUP_MS);
+          entry.sample = (Array.isArray(rows) ? rows : []).slice(0, 3);
+        } catch (_) { /* a sample is a nicety */ }
+      }
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
 async function buildPresentationTool({ helpers, rawHistory, message }, args) {
   const request = args && typeof args.request === 'string' ? args.request.trim() : '';
   if (!request) throw new Error('request is required');
@@ -1189,7 +1253,7 @@ async function buildPresentationTool({ helpers, rawHistory, message }, args) {
 
   if (!answers) {
     const { questions } = await presentationSkill.askClarifyingQuestions({ request, conversation, connections, helpers });
-    const text = 'Before I build the presentation, a few questions:\n\n'
+    const text = 'Before I build the dashboard, a few questions:\n\n'
       + questions.map((q, i) => `${i + 1}. ${q}`).join('\n');
     return {
       askedUser: true,
@@ -1199,8 +1263,10 @@ async function buildPresentationTool({ helpers, rawHistory, message }, args) {
   }
 
   const jsSkill = presentationSkill.getJsSkill(helpers);
+  let schema = [];
+  try { schema = await schemaForBrief(helpers, `${request}\n${answers}\n${conversation}`); } catch (_) { schema = []; }
   const prompt = jsSkill.buildChatFunctionPrompt({
-    userRequest: presentationSkill.buildAnalysisRequest({ request, answers, conversation }),
+    userRequest: presentationSkill.buildAnalysisRequest({ request, answers, conversation, schema }),
     connections,
     aiProviders: helpers.aiProviders || [],
     embeddingProviders: helpers.embeddingProviders || [],
@@ -1218,8 +1284,8 @@ async function buildPresentationTool({ helpers, rawHistory, message }, args) {
   }
 
   const explanation = parsed.explanation
-    ? `Presentation analysis: ${parsed.explanation}`
-    : 'Presentation analysis';
+    ? `Dashboard analysis: ${parsed.explanation}`
+    : 'Dashboard analysis';
   const runToken = stashPendingRun({
     transformFunction: parsed.transformFunction,
     explanation,
@@ -1247,10 +1313,11 @@ const MAIN_TOOLS = new Set([
   'list_workflows', 'get_workflow', 'get_workflow_nodes',
   'list_connections', 'get_connection',
   'list_executions', 'get_execution',
+  'list_dashboards', 'get_dashboard',
   'get_tables', 'get_columns', 'run_query',
   'find_files', 'search_files',
   'http_request', 'run_javascript',
-  'build_presentation',
+  'build_dashboard',
   'plan_workflow_build',
   'generate_workflow_validation',
 ]);
@@ -1956,7 +2023,8 @@ async function runMainTool(name, args, ctx) {
   if (name === 'search_files')   return fileTools.searchFiles(ctx.helpers?.connections || [], args);
   if (name === 'http_request')   return httpRequestTool(ctx, args);
   if (name === 'run_javascript') return runJavascriptTool(ctx, args);
-  if (name === 'build_presentation') return buildPresentationTool(ctx, args);
+  // build_presentation is the old name, still in saved chats' history.
+  if (name === 'build_dashboard' || name === 'build_presentation') return buildPresentationTool(ctx, args);
 
   if (name === 'plan_workflow_build') {
     if (!args.request || !String(args.request).trim()) {
@@ -4324,6 +4392,7 @@ const runReadOnlyQuery = (helpers, args, provider = null) => SHARED_TOOLS.run_qu
 const MCP_LOOKUPS = new Set([
   'list_docs', 'read_doc', 'list_workflows', 'get_workflow', 'get_workflow_nodes',
   'get_connection', 'list_executions', 'get_execution',
+  'list_dashboards', 'get_dashboard',
 ]);
 const runLookup = (name, { helpers, getDb }, args) => {
   if (!MCP_LOOKUPS.has(name)) throw new Error(`Not a read-only lookup: ${name}`);
@@ -4348,7 +4417,33 @@ async function runMcpCode(helpers, code) {
   return { ran: true, recordCount: output.length, rows: output.slice(0, MAX_QUERY_ROWS) };
 }
 
+/**
+ * Refresh — re-run a dashboard's saved, user-approved analysis on current data.
+ * Same read-only helpers as the first run; the layout is kept and only the
+ * datasets change (presentation skill's refreshPresentation).
+ */
+async function refreshPresentation({ presentation, helpers }) {
+  const jsSkill = helpers?.pluginManager?.getSkill?.('javascript-executor');
+  if (!jsSkill || typeof jsSkill.runTransformFunction !== 'function') {
+    throw new Error('javascript-executor skill is not available');
+  }
+  const skill = getPresentationSkill(helpers);
+  return skill.refreshPresentation(presentation, (code) => jsSkill.runTransformFunction({
+    transformFunction: code,
+    records: [],
+    helpers: readOnlyHelpers(helpers, null),
+  }), {
+    // New numbers → new words, when an AI provider is set up. Reading only: the
+    // text is rewritten from the datasets the approved code just returned.
+    rewrite: typeof helpers.callAI === 'function'
+      ? (refreshed) => skill.rewriteText({ presentation: refreshed, helpers })
+      : null,
+  });
+}
+
 module.exports = {
+  refreshPresentation,
+  _schemaForBrief: schemaForBrief,
   runReadOnlyQuery,
   runLookup,
   runMcpCode,

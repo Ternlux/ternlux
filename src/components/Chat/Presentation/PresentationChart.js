@@ -14,7 +14,9 @@ import { Bar, Line, Pie, Doughnut, Scatter } from 'react-chartjs-2';
 import {
   P, SERIES, SCATTER_SERIES_MAX, FONT, hexA,
   formatValue, formatCompact, formatLabel, chartSeries, sliceSeries, humanize, aggregate,
+  kpiDelta,
 } from './presentationData';
+import { NEW_VISUALS, Sparkline } from './PresentationVisuals';
 
 // A vertical hairline under the hovered point on line / area charts, so the
 // tooltip reads as a crosshair across every series at that x.
@@ -235,11 +237,20 @@ function LineChart({ visual, dataset, animate, colors }) {
   };
 }
 
-function ArcChart({ visual, dataset, animate }) {
+function ArcChart({ visual, dataset, animate, shared }) {
   const doughnut = visual.type === 'doughnut';
   const slices = sliceSeries(visual, dataset);
   const total = slices.reduce((s, x) => s + x.value, 0);
-  const colors = slices.map((s, i) => (s.other ? P.other : SERIES[i % SERIES.length]));
+  // A slice keeps the colour its name has elsewhere in the dashboard (a store
+  // that is orange in the trend is orange here); unknown names take free slots.
+  const taken = new Set(slices.map((s) => (shared && shared.has(String(s.label)) ? shared.get(String(s.label)) : null)).filter((x) => x != null));
+  let free = 0;
+  const nextFree = () => { while (taken.has(free)) free += 1; taken.add(free); return free; };
+  const colors = slices.map((s) => {
+    if (s.other) return P.other;
+    const slot = shared && shared.has(String(s.label)) ? shared.get(String(s.label)) : nextFree();
+    return SERIES[slot % SERIES.length];
+  });
   const data = {
     labels: slices.map((s) => formatLabel(s.label)),
     datasets: [{
@@ -264,7 +275,9 @@ function ArcChart({ visual, dataset, animate }) {
           label: (item) => ` ${item.label}: ${formatValue(item.parsed, visual.format, visual.currency)} (${total ? Math.round((item.parsed / total) * 100) : 0}%)`,
         },
       },
-      tlCenterTotal: doughnut ? { text: formatCompact(total, visual.format, visual.currency) } : null,
+      // Shares add up to 100%, so the hole would only ever say "100%".
+      tlCenterTotal: doughnut && !['ratio', 'percent'].includes(visual.format)
+        ? { text: formatCompact(total, visual.format, visual.currency) } : null,
     },
   };
   const Comp = doughnut ? Doughnut : Pie;
@@ -430,8 +443,9 @@ export function ChartCard({ visual, dataset, animate = true, height = null }) {
         line: LineChart, area: LineChart,
         pie: ArcChart, doughnut: ArcChart,
         scatter: ScatterChart,
+        ...NEW_VISUALS,
       })[visual.type] || BarChart;
-      const out = render({ visual, dataset, animate, colors });
+      const out = render({ visual, dataset, animate, colors, shared });
       legend = out.legend;
       body = <div style={{ height: h, position: 'relative' }}>{out.node}</div>;
     }
@@ -464,7 +478,12 @@ export function ChartCard({ visual, dataset, animate = true, height = null }) {
  */
 export function KpiTile({ kpi, datasets, large = false, hero = false }) {
   const ds = datasets?.[kpi.dataset];
-  const value = ds ? aggregate(ds.rows || [], kpi.column, kpi.agg) : null;
+  const rows = ds?.rows || [];
+  const value = ds ? aggregate(rows, kpi.column, kpi.agg) : null;
+  const delta = ds ? kpiDelta(kpi, rows) : null;
+  const target = kpi.targetColumn ? aggregate(rows, kpi.targetColumn, kpi.agg) : kpi.target;
+  const trendDs = kpi.trend ? datasets?.[kpi.trend.dataset] : null;
+  const trend = trendDs ? (trendDs.rows || []).map((r) => (typeof r[kpi.trend.y] === 'number' ? r[kpi.trend.y] : null)) : null;
   return (
     <div className="tl-pres-card" style={{
       position: 'relative', overflow: 'hidden',
@@ -485,8 +504,28 @@ export function KpiTile({ kpi, datasets, large = false, hero = false }) {
         letterSpacing: '-0.02em', marginTop: 8, lineHeight: 1.1,
       }}>
         {value == null ? '—' : formatCompact(value, kpi.format, kpi.currency)}
+        {delta && (
+          <span title="Change against the previous period" style={{
+            marginLeft: 10, fontSize: 12, fontWeight: 600, letterSpacing: 0, verticalAlign: 'middle',
+            padding: '2px 7px', borderRadius: 999,
+            color: delta.good ? P.up : P.down, background: delta.good ? '#e8f3e8' : '#fbeaea',
+          }}>
+            {delta.pct >= 0 ? '▲' : '▼'} {Math.abs(delta.pct) < 10 ? Math.abs(delta.pct).toFixed(1) : Math.round(Math.abs(delta.pct))}%
+          </span>
+        )}
       </div>
       {kpi.note && <div style={{ fontSize: 11.5, color: P.ink2, marginTop: 7 }}>{kpi.note}</div>}
+      {typeof target === 'number' && target > 0 && typeof value === 'number' && (
+        <div style={{ marginTop: 9 }}>
+          <div style={{ height: 6, borderRadius: 3, background: '#eef0f3', overflow: 'hidden' }}>
+            <div style={{ width: `${Math.min(100, Math.max(0, (value / target) * 100))}%`, height: '100%', background: value >= target ? P.up : P.accent }} />
+          </div>
+          <div style={{ fontSize: 11, color: P.muted, marginTop: 4 }}>
+            {Math.round((value / target) * 100)}% of {formatCompact(target, kpi.format, kpi.currency)} target
+          </div>
+        </div>
+      )}
+      {trend && <Sparkline values={trend} />}
     </div>
   );
 }

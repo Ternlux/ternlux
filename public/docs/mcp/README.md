@@ -13,8 +13,8 @@ list straight away; others see it the next time they connect.
 
 | Level | Tools | What it can see |
 | --- | --- | --- |
-| **Schemas only** (default) | `list_connections`, `get_tables`, `get_columns`, `find_files`, `get_connection`, `list_workflows`, `get_workflow`, `get_workflow_nodes`, `list_executions`, `list_docs`, `read_doc` | Connections, tables, columns, file names, your workflows and their run history, and these docs. No rows: workflow sample rows are left out. |
-| **Read data** | the above, plus `run_query`, `search_files`, `get_execution` | Rows: read-only queries on any connection, searching inside local files, and full run logs. |
+| **Schemas only** (default) | `list_connections`, `get_tables`, `get_columns`, `find_files`, `get_connection`, `list_workflows`, `get_workflow`, `get_workflow_nodes`, `list_executions`, `list_dashboards`, `list_docs`, `read_doc` | Connections, tables, columns, file names, your workflows and their run history, your dashboards' names, and these docs. No rows: workflow sample rows are left out. |
+| **Read data** | the above, plus `run_query`, `search_files`, `get_execution`, `get_dashboard` | Rows: read-only queries on any connection, searching inside local files, full run logs, and each dashboard's numbers, findings and analysis code. |
 | **Read data and execute code** | the above, plus `run_javascript` | The app's own JavaScript, run only after you approve it — see below. |
 
 Queries are read-only at every level. The check is rules, not AI, so it works

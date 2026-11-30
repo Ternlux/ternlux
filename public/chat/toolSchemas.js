@@ -139,6 +139,31 @@ const CONNECTION_TOOLS = [
   },
 ];
 
+const DASHBOARD_TOOLS = [
+  {
+    name: 'list_dashboards',
+    description: 'Every dashboard: the ones saved in the Dashboards tab (`saved`) and the ones built in a chat '
+      + 'but not saved (`inChats`) — id, title, section headings, KPI names and when the data was pulled.',
+    input_schema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'get_dashboard',
+    description: 'One dashboard in full: KPI values (with % change where it has a comparison), each section\'s '
+      + 'written findings and charts, every dataset\'s columns and first rows, and the analysis code that computes '
+      + 'it. Use it to answer questions about a dashboard the user has open (its id is in the context) or names. '
+      + 'If `textOlderThanData` is true, the written findings predate the current numbers — trust the numbers.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Dashboard id from list_dashboards or the context.' },
+        rows: { type: 'number', description: 'Rows per dataset to return. Default 20, max 200.' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
+];
+
 const EXECUTION_TOOLS = [
   {
     name: 'list_executions',
@@ -225,20 +250,26 @@ const EXTERNAL_TOOLS = [
 // ── Main-agent only ────────────────────────────────────────────────────────
 const MAIN_ONLY_TOOLS = [
   {
-    name: 'build_presentation',
-    description: 'Build a dashboard presentation (KPIs, charts and written findings the user opens full-screen) '
-      + 'from saved data. Use it ONLY when the user explicitly asks for a presentation, dashboard, report or '
-      + 'deck — answer ordinary questions with run_query / run_javascript and "visuals" instead. Two calls: '
-      + 'first { request } alone — it asks the user clarifying questions and ends your turn with them. After the '
-      + 'user replies, call again with the same request and `answers` set to the user\'s reply, verbatim. '
-      + 'Never fill in `answers` yourself. That second call writes an analysis function the user approves '
-      + 'before it runs; the presentation is then attached to your answer. Reply with a short summary of the '
-      + 'findings and do not add "visuals". To change an existing presentation, call again with the request '
-      + 'restated to include the change.',
+    name: 'build_dashboard',
+    description: 'Build a dashboard (KPIs, charts and written findings the user opens as a popup and can save '
+      + 'to the Dashboards tab) from saved data. Use it ONLY when the user explicitly asks for a dashboard, '
+      + 'presentation, report or deck — answer ordinary questions with run_query / run_javascript and "visuals" '
+      + 'instead. Two calls: first { request } alone — it asks the user clarifying questions and ends your turn '
+      + 'with them. After the user replies, call again with the same request and `answers` set to the user\'s '
+      + 'reply, verbatim. Never fill in `answers` yourself. That second call writes an analysis function the user '
+      + 'approves before it runs; the dashboard is then attached to your answer. Reply with a short summary of '
+      + 'the findings and do not add "visuals". To change an existing dashboard, call again with the request '
+      + 'restated to include the change. Name the connection and the tables/files in `request` (e.g. '
+      + '"recent_orders.csv in Sample_data"): their real columns are looked up and given to the code. If the '
+      + 'analysis fails on a table or column name, look the schema up yourself (get_tables / get_columns) and '
+      + 'call build_dashboard again with the right names — do not ask the user for a column name. If the '
+      + 'analysis fails with a SQL or runtime error, call build_dashboard again (same request and answers) and '
+      + 'add the exact error to `request` ("Previous attempt failed with: …") so the new code avoids it; the '
+      + 'user approves the new code as usual. Try at most twice before reporting the error.',
     input_schema: {
       type: 'object',
       properties: {
-        request: { type: 'string', description: 'What the presentation is about, from the user\'s message.' },
+        request: { type: 'string', description: 'What the dashboard is about, from the user\'s message.' },
         answers: { type: 'string', description: 'The user\'s reply to the clarifying questions, verbatim. '
           + 'Omit on the first call.' },
       },
@@ -480,6 +511,7 @@ const MAIN_SCHEMAS = [
   ...CONNECTION_TOOLS,
   ...FILE_TOOLS,
   ...EXECUTION_TOOLS,
+  ...DASHBOARD_TOOLS,
   ...EXTERNAL_TOOLS,
   ...MAIN_ONLY_TOOLS,
 ];

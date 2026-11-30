@@ -33,6 +33,13 @@ function App() {
     setBuiltWorkflow((prev) => ({ id: workflowId, bump: (prev?.bump || 0) + 1 }));
   }, []);
   const handleChatContextChange = useCallback((ctx) => setChatContext(ctx || null), []);
+  // Views outside the tabs (the dashboard popup, from the tab or the chat) report
+  // what is open the same way.
+  useEffect(() => {
+    const on = (e) => setChatContext((e && e.detail) || null);
+    window.addEventListener('ternlux:chat-context', on);
+    return () => window.removeEventListener('ternlux:chat-context', on);
+  }, []);
 
   useEffect(() => {
     const init = async () => {

@@ -117,6 +117,8 @@ const ICONS = {
   x: <><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></>,
   left: <polyline points="15 18 9 12 15 6" />,
   right: <polyline points="9 18 15 12 9 6" />,
+  refresh: <><polyline points="23 4 23 10 17 10" /><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" /></>,
+  expand: <><polyline points="15 3 21 3 21 9" /><polyline points="9 21 3 21 3 15" /><line x1="21" y1="3" x2="14" y2="10" /><line x1="3" y1="21" x2="10" y2="14" /></>,
 };
 
 const Btn = ({ children, onClick, primary = false, disabled = false, title }) => (
@@ -144,6 +146,62 @@ const formatDate = (iso) => {
   const d = iso ? new Date(iso) : null;
   return d && !Number.isNaN(d.getTime()) ? d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : '';
 };
+
+/** "Nov 25, 3:29 PM" this year, "Nov 25, 2025, 3:29 PM" otherwise. */
+export const formatShortDateTime = (iso) => {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleString('en-US', {
+    month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }), hour: 'numeric', minute: '2-digit',
+  });
+};
+
+export const formatDateTime = (iso) => {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(d.getTime())
+    ? d.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+    : '';
+};
+
+/**
+ * Refresh: re-run the dashboard's approved analysis. A saved dashboard (savedId)
+ * refreshes in its store; one still in the chat comes back for the chat to keep.
+ */
+// A database error can run to a page of text: the first sentence is the message.
+export const shortError = (msg) => {
+  const s = String(msg || 'Refresh failed').replace(/^Error:\s*/, '').split(/\n|(?<=\.)\s/)[0].trim();
+  return `Refresh failed: ${s.length > 140 ? `${s.slice(0, 139)}…` : s}`;
+};
+
+export function useRefresh({ presentation, savedId = null, onChange }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setErrorFull] = useState(null);
+  const [errorDetail, setErrorDetail] = useState(null);
+  const setError = (msg) => { setErrorFull(msg ? shortError(msg) : null); setErrorDetail(msg || null); };
+  const canRefresh = !!(presentation && presentation.analysis && presentation.analysis.code);
+  const refresh = useCallback(async () => {
+    const api = window.electronAPI?.dashboards;
+    if (!api || busy || !canRefresh) return null;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = savedId ? await api.refresh(savedId) : await api.refreshPresentation(presentation);
+      if (!res?.success) throw new Error(res?.message || 'Refresh failed');
+      const next = savedId ? res.dashboard.presentation : res.presentation;
+      if (onChange) onChange(next, res.dashboard || null);
+      return next;
+    } catch (err) {
+      setError(err.message || String(err));
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, canRefresh, savedId, presentation, onChange]);
+  return { refresh, busy, error, errorDetail, canRefresh };
+}
+
+export const REFRESH_UNAVAILABLE = 'This dashboard was made before Refresh existed. Ask the assistant to build it again to refresh it.';
 
 const Eyebrow = ({ children, color = P.muted }) => (
   <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: '0.07em', textTransform: 'uppercase', color }}>{children}</div>
@@ -203,6 +261,8 @@ function Contents({ sections, active, onJump }) {
 function Dashboard({ presentation, animate, printing = false, scrollRef }) {
   const { sections = [], kpis = [], datasets = {} } = presentation;
   const created = formatDate(presentation.createdAt);
+  const refreshedLater = presentation.refreshedAt && presentation.createdAt
+    && new Date(presentation.refreshedAt) - new Date(presentation.createdAt) > 60 * 1000;
   const active = useActiveSection(scrollRef, sections.length);
   const datasetCount = Object.keys(datasets).length;
   const jump = (i) => {
@@ -227,7 +287,10 @@ function Dashboard({ presentation, animate, printing = false, scrollRef }) {
           boxShadow: '0 1px 3px rgba(16, 24, 40, 0.05)',
         }}>
           <span style={{ position: 'absolute', left: 0, right: 0, top: 0, height: 4, background: `linear-gradient(90deg, ${P.accent}, #86b6ef)` }} />
-          <Eyebrow color={P.accent}>Report{created ? ` · ${created}` : ''}</Eyebrow>
+          <Eyebrow color={P.accent}>
+            {presentation.refreshedAt || presentation.createdAt
+              ? `Last refreshed ${formatDateTime(presentation.refreshedAt || presentation.createdAt)}` : 'Dashboard'}
+          </Eyebrow>
           <h1 style={{ margin: '10px 0 0', fontSize: 32, lineHeight: 1.18, fontWeight: 700, color: P.ink, letterSpacing: '-0.025em' }}>
             {presentation.title}
           </h1>
@@ -246,6 +309,18 @@ function Dashboard({ presentation, animate, printing = false, scrollRef }) {
             </div>
           )}
         </div>
+
+        {presentation.textStale && (
+          <div role="status" style={{
+            marginTop: 16, padding: '11px 16px', borderRadius: 10, background: '#fffbeb',
+            border: '1px solid #fcd34d', color: '#92400e', fontSize: 13, lineHeight: 1.5,
+          }}>
+            <strong style={{ fontWeight: 600 }}>The numbers and charts are current as of {formatDateTime(presentation.refreshedAt)}.</strong>
+            {' '}The written summary and findings are from {formatDateTime(presentation.textWrittenAt || presentation.createdAt) || 'when it was built'}
+            {' '}and could not be rewritten for the new numbers{presentation.textError ? ` (${presentation.textError})` : ''}.
+            {' '}Refresh again once an AI provider is set up, or ask the assistant to rebuild it.
+          </div>
+        )}
 
         {kpis.length > 0 && (
           <div className="tl-pres-kpis" style={{ marginTop: 16 }}>
@@ -300,6 +375,7 @@ function Dashboard({ presentation, animate, printing = false, scrollRef }) {
         }}>
           <div style={{ fontSize: 11.5, color: P.muted }}>
             Computed from {plural(datasetCount, 'dataset')} by an analysis you approved{created ? ` · ${created}` : ''}
+            {refreshedLater && ` · Numbers refreshed ${formatDateTime(presentation.refreshedAt)}`}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: P.muted }}>
             Made with <TernluxLogo height={18} />
@@ -433,10 +509,47 @@ function PresentMode({ presentation, onExit }) {
   );
 }
 
+/** Present mode on its own, over everything: the cover, then one section per slide. */
+export function PresentOverlay({ presentation, onExit }) {
+  const colors = useMemo(() => seriesColorMap(presentation), [presentation]);
+  return createPortal(
+    <SeriesColors.Provider value={colors}>
+      <div className="tl-pres-root" style={{ position: 'fixed', inset: 0, zIndex: VIEWER_Z, background: P.page, fontFamily: FONT, color: P.ink }}>
+        <style>{STYLES}</style>
+        <PresentMode presentation={presentation} onExit={onExit} />
+      </div>
+    </SeriesColors.Provider>,
+    document.body,
+  );
+}
+
+/** The dashboard laid out inline (the Dashboards popup), without the full-screen shell. */
+export function InlineDashboard({ presentation }) {
+  const scrollRef = useRef(null);
+  const colors = useMemo(() => seriesColorMap(presentation), [presentation]);
+  return (
+    <SeriesColors.Provider value={colors}>
+      <div ref={scrollRef} className="tl-pres-inline" style={{ height: '100%', overflow: 'auto', background: P.page, fontFamily: FONT, color: P.ink }}>
+        <style>{STYLES}</style>
+        <div style={{ margin: '0 auto', padding: '24px 32px 48px', maxWidth: 1480 }}>
+          <Dashboard presentation={presentation} animate scrollRef={scrollRef} />
+        </div>
+      </div>
+    </SeriesColors.Provider>
+  );
+}
+
 // ── Viewer shell ──────────────────────────────────────────────────────────
 
-export default function PresentationViewer({ presentation, onClose }) {
-  const [presenting, setPresenting] = useState(false);
+export default function PresentationViewer({ presentation: initial, onClose, onChange, savedId = null, startPresenting = false }) {
+  const [presentation, setPresentation] = useState(initial);
+  useEffect(() => { setPresentation(initial); }, [initial]);
+  const onRefreshed = useCallback((next, saved) => {
+    setPresentation(next);
+    if (onChange) onChange(next, saved);
+  }, [onChange]);
+  const { refresh, busy: refreshing, error: refreshError, canRefresh } = useRefresh({ presentation, savedId, onChange: onRefreshed });
+  const [presenting, setPresenting] = useState(startPresenting);
   const [printing, setPrinting] = useState(false);
   const [exportNote, setExportNote] = useState(null);
   const scrollRef = useRef(null);
@@ -492,8 +605,16 @@ export default function PresentationViewer({ presentation, onClose }) {
           <div style={{ fontSize: 14, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {presentation.title}
           </div>
-          {exportNote && <div style={{ fontSize: 11.5, color: P.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{exportNote}</div>}
+          {(refreshError || exportNote || presentation.refreshedAt) && (
+            <div style={{ fontSize: 11.5, color: refreshError ? P.down : P.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {refreshError || exportNote || `Last refreshed ${formatDateTime(presentation.refreshedAt)}`}
+            </div>
+          )}
         </div>
+        <Btn onClick={refresh} disabled={!canRefresh || refreshing}
+          title={canRefresh ? 'Run the approved analysis again on current data' : REFRESH_UNAVAILABLE}>
+          <Icon d={ICONS.refresh} size={14} /> {refreshing ? 'Refreshing…' : 'Refresh'}
+        </Btn>
         <Btn primary onClick={() => setPresenting(true)} title="Present one section at a time">
           <Icon d={ICONS.play} size={13} /> Present
         </Btn>
@@ -528,3 +649,5 @@ export default function PresentationViewer({ presentation, onClose }) {
     document.body,
   );
 }
+
+export { Icon, ICONS, Btn, STYLES };
