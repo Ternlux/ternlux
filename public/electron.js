@@ -3084,6 +3084,17 @@ const slack = createSlackService({
 });
 slack.registerIpc(ipcMain);
 
+// "Notify me when it finishes" — a Telegram / Slack message to the paired users
+// when a run of an opted-in workflow ends. Fire-and-forget: never awaited by a
+// run, never throws into one. See public/messaging/runNotifications.js.
+const runNotifier = require('./messaging/runNotifications').createRunNotifier({
+  getDb, channels: { telegram, slack },
+});
+const notifyRunFinished = (workflowId, executionId) => {
+  if (!workflowId) return;
+  runNotifier.notify(workflowId, executionId).catch(() => {});
+};
+
 /**
  * ai:continue — the one place a cut-off answer gets finished.
  *
@@ -4992,6 +5003,7 @@ ipcMain.handle('workflow:execute', async (_event, { workflowId, workflowName, no
       await addExecutionLog(executionsDb, executionId, 'warn', executionRecord.results.summary);
 
       console.log(`[Workflow Execution] Execution ${executionId} stopped by the user`);
+      notifyRunFinished(workflowId, executionId);
 
       return {
         success: false,
@@ -5071,6 +5083,7 @@ ipcMain.handle('workflow:execute', async (_event, { workflowId, workflowName, no
     await addExecutionLog(executionsDb, executionId, 'info', `Workflow execution completed successfully`);
 
     console.log(`[Workflow Execution] Execution ${executionId} completed successfully`);
+    notifyRunFinished(workflowId, executionId);
 
     return {
       success: true,
@@ -5123,6 +5136,7 @@ ipcMain.handle('workflow:execute', async (_event, { workflowId, workflowName, no
     );
 
     await addExecutionLog(executionsDb, executionId, 'error', `Workflow execution failed: ${error.message}`);
+    notifyRunFinished(workflowId, executionId);
 
     return {
       success: false,
@@ -5479,6 +5493,7 @@ async function executeWorkflowFromTrigger(workflowId, nodeId, triggerInfo) {
             }
           }
         );
+        notifyRunFinished(workflowId, executionId);
 
 
         if (Notification.isSupported()) {
@@ -5518,6 +5533,7 @@ async function executeWorkflowFromTrigger(workflowId, nodeId, triggerInfo) {
           }
         }
       );
+      notifyRunFinished(workflowId, executionId);
       await addExecutionLog(executionsDb, executionId, 'warn', summary);
 
       clearCancelRequest(executionId);
@@ -5579,6 +5595,7 @@ async function executeWorkflowFromTrigger(workflowId, nodeId, triggerInfo) {
     );
 
     console.log(`[Trigger] Workflow ${workflowId} executed successfully`);
+    notifyRunFinished(workflowId, executionId);
 
 
     if (Notification.isSupported()) {

@@ -213,6 +213,8 @@ const WorkflowEditor = ({
   // the record as it was when the editor opened and is never refreshed, so
   // anything read from it goes stale the moment the user saves.
   const [outputValidation, setOutputValidation] = useState(workflow?.outputValidation || null);
+  // Telegram / Slack message when a run ends — see WorkflowStepsEditor.
+  const [notifyOnFinish, setNotifyOnFinish] = useState(workflow?.notifyOnFinish || null);
   // Which nodes have actually run — `{ [nodeId]: boolean }`, read by the Data
   // Preview before it queries a table a node only PLANS to write. Workflow
   // state, not node state, deliberately: see utils/executedNodes.js for why.
@@ -361,6 +363,7 @@ const WorkflowEditor = ({
       // has to reason about a step with no node.
       setExecutionSteps(sanitizeExecutionSteps(fullWorkflow.executionSteps, workflowNodes));
       setOutputValidation(fullWorkflow.outputValidation || null);
+      setNotifyOnFinish(fullWorkflow.notifyOnFinish || null);
 
       setInitialWorkflowState({
         name: fullWorkflow.name || '',
@@ -419,6 +422,7 @@ const WorkflowEditor = ({
       setEdges(workflowEdges);
       setExecutionSteps(sanitizeExecutionSteps(workflow.executionSteps, workflowNodes));
       setOutputValidation(workflow.outputValidation || null);
+      setNotifyOnFinish(workflow.notifyOnFinish || null);
       setCurrentWorkflowId(null);
       workflowScopeIdRef.current = newScopeId();
       setTempStateSave(false);
@@ -2664,6 +2668,17 @@ const WorkflowEditor = ({
       outputValidation: savedValidation,
     });
     if (!ok) return;
+    // Written with its own $set beside the save: the run reads it from the
+    // stored workflow when it ends (public/messaging/runNotifications.js).
+    if (opts.notifyOnFinish !== undefined) {
+      setNotifyOnFinish(opts.notifyOnFinish);
+      const id = currentWorkflowId || workflowScopeIdRef.current;
+      try {
+        await window.electronAPI.db.update('workflows', { id }, { $set: { notifyOnFinish: opts.notifyOnFinish } });
+      } catch (err) {
+        message.warning('Saved, but the finish notification setting could not be stored.');
+      }
+    }
     // Goal-drift check: if we just saved a PRE-EXISTING validation function the
     // user did not regenerate, verify it still fits the (possibly edited)
     // workflow and offer to regenerate. Non-blocking.
@@ -3259,6 +3274,7 @@ const WorkflowEditor = ({
         onSave={handleStepsEditorSave}
         executionSteps={executionSteps}
         outputValidation={outputValidation}
+        notifyOnFinish={notifyOnFinish}
         workflowId={currentWorkflowId}
         workflowName={workflowName}
         nodes={nodes}

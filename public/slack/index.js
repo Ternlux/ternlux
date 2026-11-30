@@ -139,7 +139,25 @@ function createSlackService({
     ipcMain.handle('slack:remove-user', (_e, { userId } = {}) => { store.removeUser(userId); return status(); });
   }
 
-  return { start, stop, status, setTokens, manifest, registerIpc, store };
+  /**
+   * Send a plain-text direct message to every paired user — used to say a
+   * workflow run finished (messaging/runNotifications.js). Posting to a user id
+   * lands in the user's DM with the app.
+   * @returns {Promise<number>} messages sent
+   */
+  async function notifyUsers(text) {
+    const s = store.get();
+    if (!s.enabled || !s.secrets || !(s.users || []).length) return 0;
+    const api = apiFor(store.getSecret('botToken'), store.getSecret('appToken'));
+    let sent = 0;
+    for (const user of s.users) {
+      await api.postMessage({ channel: user.id, text, unfurl_links: false, unfurl_media: false });
+      sent++;
+    }
+    return sent;
+  }
+
+  return { start, stop, status, setTokens, manifest, registerIpc, store, notifyUsers };
 }
 
 module.exports = { createSlackService, APP_TOKEN, BOT_TOKEN };

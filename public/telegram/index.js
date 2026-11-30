@@ -92,7 +92,25 @@ function createTelegramService({
     ipcMain.handle('telegram:remove-user', (_e, { userId } = {}) => { store.removeUser(userId); return status(); });
   }
 
-  return { start, stop, status, setToken, registerIpc, importFile, store };
+  /**
+   * Send a plain-text message to every paired user — used to say a workflow run
+   * finished (messaging/runNotifications.js). Works whether or not the chat
+   * bridge is running, as long as the bot is set up and switched on.
+   * @returns {Promise<number>} messages sent
+   */
+  async function notifyUsers(text) {
+    const s = store.get();
+    if (!s.enabled || !s.token || !(s.users || []).length) return 0;
+    const api = createBotApi({ token: store.getToken(), baseUrl });
+    let sent = 0;
+    for (const user of s.users) {
+      await api.sendMessage({ chat_id: user.id, text, disable_web_page_preview: true });
+      sent++;
+    }
+    return sent;
+  }
+
+  return { start, stop, status, setToken, registerIpc, importFile, store, notifyUsers };
 }
 
 module.exports = { createTelegramService };

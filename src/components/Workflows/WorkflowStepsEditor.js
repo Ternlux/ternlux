@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Modal, Button, Space, Typography, Input, Select, Card, message, Divider, Checkbox, Alert } from 'antd';
+import { Modal, Button, Space, Typography, Input, Select, Card, message, Divider, Checkbox, Alert, Switch, Radio } from 'antd';
 import {
   PlusOutlined,
   DeleteOutlined,
@@ -169,6 +169,9 @@ const WorkflowStepsEditor = ({
   onSave,
   executionSteps: savedExecutionSteps,
   outputValidation: savedOutputValidation,
+  // { enabled, when: 'always' | 'failures', channels: { telegram, slack } } — a
+  // message to the paired Telegram / Slack users when a run ends.
+  notifyOnFinish: savedNotifyOnFinish,
   workflowId,
   workflowName,
   nodes,
@@ -190,6 +193,10 @@ const WorkflowStepsEditor = ({
   // Collapsible view of the authored validate(ctx) source, plus the same
   // full-screen editor the chat uses for its code sections.
   const [showValidationCode, setShowValidationCode] = useState(false);
+  // Run-finished notifications. Offered only for a chat app that is set up,
+  // switched on and has someone paired — there is nobody to message otherwise.
+  const [notify, setNotify] = useState({ enabled: false, when: 'always', channels: {} });
+  const [notifyChannels, setNotifyChannels] = useState([]); // [{ key, label, users }]
   const [codePopupOpen, setCodePopupOpen] = useState(false);
 
   const sensors = useSensors(
@@ -223,6 +230,25 @@ const WorkflowStepsEditor = ({
 
   // Seed the list when the dialog opens, from the order the editor holds —
   // which includes whatever was saved from this dialog a moment ago.
+  useEffect(() => {
+    if (!open) return undefined;
+    setNotify({ enabled: false, when: 'always', channels: {}, ...(savedNotifyOnFinish || {}) });
+    let cancelled = false;
+    (async () => {
+      const api = window.electronAPI || {};
+      const found = [];
+      for (const [key, label] of [['telegram', 'Telegram'], ['slack', 'Slack']]) {
+        try {
+          const st = api[key] && await api[key].status();
+          const users = (st && st.users) || [];
+          if (st && st.configured && st.enabled && users.length) found.push({ key, label, users: users.length });
+        } catch (_err) { /* not available */ }
+      }
+      if (!cancelled) setNotifyChannels(found);
+    })();
+    return () => { cancelled = true; };
+  }, [open, savedNotifyOnFinish]);
+
   useEffect(() => {
     if (open) {
       const ov = savedOutputValidation || null;
@@ -398,8 +424,12 @@ const WorkflowStepsEditor = ({
       outputValidationToSave = { enabled: true };
     }
 
+    // Saved only when a chat app could deliver it, or when it was on before (so
+    // turning it off is kept too).
+    const notifyToSave = (notifyChannels.length || savedNotifyOnFinish) ? notify : undefined;
+
     // Pass execution steps + validation to parent component
-    onSave(executionSteps, { outputValidation: outputValidationToSave });
+    onSave(executionSteps, { outputValidation: outputValidationToSave, notifyOnFinish: notifyToSave });
     message.success('Execution steps saved to workflow');
     onClose();
   };
@@ -606,6 +636,59 @@ const WorkflowStepsEditor = ({
             </div>
           )}
         </div>
+
+        {notifyChannels.length > 0 && (
+          <>
+            <Divider />
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Switch
+                  size="small"
+                  checked={notify.enabled}
+                  onChange={(on) => setNotify((n) => ({ ...n, enabled: on }))}
+                />
+                <Text strong>
+                  Notify me on {notifyChannels.map((c) => c.label).join(' and ')} when this workflow finishes
+                </Text>
+              </div>
+              <div style={{ marginLeft: 38, marginTop: 4 }}>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  Sends a message to the people paired with your Ternlux bot when a run ends —
+                  manual, scheduled or file-triggered — with how long it took, and the error if it failed.
+                </Text>
+              </div>
+              {notify.enabled && (
+                <div style={{ marginLeft: 38, marginTop: 10 }}>
+                  <Space direction="vertical" size={8}>
+                    <Radio.Group
+                      size="small"
+                      value={notify.when || 'always'}
+                      onChange={(e) => setNotify((n) => ({ ...n, when: e.target.value }))}
+                    >
+                      <Radio value="always">Every run</Radio>
+                      <Radio value="failures">Only when it fails</Radio>
+                    </Radio.Group>
+                    {notifyChannels.length > 1 && (
+                      <Space size={16}>
+                        {notifyChannels.map((c) => (
+                          <Checkbox
+                            key={c.key}
+                            checked={notify.channels?.[c.key] !== false}
+                            onChange={(e) => setNotify((n) => ({
+                              ...n, channels: { ...(n.channels || {}), [c.key]: e.target.checked },
+                            }))}
+                          >
+                            {c.label}
+                          </Checkbox>
+                        ))}
+                      </Space>
+                    )}
+                  </Space>
+                </div>
+              )}
+            </div>
+          </>
+        )}
 
       </div>
 
