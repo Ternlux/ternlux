@@ -214,11 +214,13 @@ run. Declining drops the function.
 
 - **Read-and-compute, not silent changes.** In main mode the assistant
   reads your workspace and runs queries, HTTP calls and approved scripts
-  to answer you — none of which save anything. Every query is classified
+  to answer you — none of which save anything. Every query is checked
   before it runs and anything that could modify data is blocked, in both
-  agent modes; an unreadable verdict blocks too, and says that is what
-  happened. Writes happen when a workflow runs, never through the chat's
-  tools.
+  agent modes and over MCP. The check is rules, not AI: SQL is parsed in the
+  connection's own dialect (node-sql-parser) and scanned for write keywords
+  outside strings and comments; MongoDB, vector and API queries are checked by
+  operation and HTTP method. Anything it can't read is blocked too, with the
+  reason. Writes happen when a workflow runs, never through the chat's tools.
 - **Secrets stay in the engine.** The assistant refers to connections by
   name and sees credential *names*, never values. The one way it can make
   an authenticated request is to generate a function that resolves the

@@ -1624,36 +1624,6 @@ ${systemContext}
 // ---------------------------------------------------------------------------
 
 /**
- * Decide whether a query is STRICTLY read-only. The caller fails CLOSED on any
- * error or ambiguous response, so a misfire can never let a mutating query
- * through.
- */
-function buildReadOnlyClassifierPrompt({ dbType, query }) {
-  const queryStr = typeof query === 'string' ? query : JSON.stringify(query);
-  return [
-    'You are a database query safety classifier. Decide whether the query below is STRICTLY read-only.',
-    '',
-    'A query is read-only ONLY IF it cannot create, alter, insert, update, delete, drop, truncate,',
-    'merge, replace, upsert, grant, revoke, or write to any table, collection, index, or file —',
-    'directly or as a side effect.',
-    '',
-    'Read-only: SQL SELECT / WITH ... SELECT / SHOW / EXPLAIN / DESCRIBE; MongoDB find / count /',
-    'aggregate WITHOUT $out or $merge; vector-store query / fetch.',
-    'NOT read-only: any INSERT / UPDATE / DELETE / DROP / CREATE / ALTER / TRUNCATE / MERGE /',
-    'REPLACE / GRANT / REVOKE; SELECT ... INTO or INTO OUTFILE; data-modifying CTEs; multiple /',
-    'stacked statements where any one writes; MongoDB drop / insert* / update* / delete* / $out /',
-    '$merge; vector upsert / update / delete.',
-    'If you are unsure, answer false.',
-    '',
-    `Store type: ${dbType || 'unknown'}`,
-    'Query:',
-    queryStr,
-    '',
-    'Respond with ONLY a compact JSON object and nothing else: {"readOnly": true} or {"readOnly": false}.',
-  ].join('\n');
-}
-
-/**
  * Ask the model to fix its own unparseable JSON. The system prompt carries the
  * response contract and is sent alongside this; the conversation history is not
  * (fixing syntax does not need it, and it would double the cost).
@@ -2371,11 +2341,6 @@ const PROMPTS = {
       maxActions: p.maxActions ?? null,
       workflowSummaryChars: len(p.workflowSummary),
     }),
-  },
-
-  readOnlyClassifier: {
-    build: buildReadOnlyClassifierPrompt,
-    describe: (p) => ({ dbType: p.dbType || null, queryChars: len(p.query) }),
   },
 
   jsonRepair: {

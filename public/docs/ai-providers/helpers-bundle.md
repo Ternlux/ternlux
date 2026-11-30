@@ -40,8 +40,9 @@ allowed to use. Code that drifts off that surface fails fast.
 ## Where the surface is narrowed
 
 - **In the chat assistant**, data access is wrapped read-only: every
-  query a generated function issues is classified before it runs, and
-  anything that could modify data is refused. Writes happen when a built
+  query a generated function issues is checked before it runs (by rules,
+  not AI — see chat/readOnlyQuery.js), and anything that could modify data
+  is refused. Writes happen when a built
   workflow executes, never through the chat.
 - **In output validation**, the AI and HTTP helpers are additionally
   metered — a fixed budget per run, visible to the function so it can

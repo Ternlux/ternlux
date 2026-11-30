@@ -35,6 +35,7 @@ const { toolsForTurn } = require('./toolSchemas');
 const fileTools = require('./fileTools');
 // run_query on Google Sheets, through a local copy kept in app data.
 const sheetQuery = require('./sheetQuery');
+const readOnlyQuery = require('./readOnlyQuery');
 // The same ~4-chars-per-token heuristic the trimmer budgets with. Imported
 // rather than re-derived so "1000 tokens" means the same thing here as it does
 // when the window is being packed.
@@ -599,41 +600,14 @@ function resolveDbType(helpers, ref) {
 // Ask the model whether `query` is STRICTLY read-only. Returns a boolean and
 // fails CLOSED (false) on any error or ambiguous response, so a misfire can
 // never let a mutating query through.
-// The verdict is two words long, but the budget has to cover a REASONING model's
-// hidden thinking as well — that is spent before a single visible token is
-// emitted. At 50, gpt-5-class models spent the whole allowance on reasoning,
-// returned no content at all, and the call threw; every query then hit the
-// fail-closed default and a plain SELECT came back "blocked". Same trap the chat
-// title hit at 30. Size this for the thinking, not for the answer.
-const READ_ONLY_CLASSIFIER_MAX_TOKENS = 1000;
-
-async function classifyQueryReadOnly({ helpers, provider, dbType, query }) {
-  const blocked = (reason) => ({ readOnly: false, failed: true, reason });
-  if (!helpers || typeof helpers.callAI !== 'function') {
-    return blocked('no AI provider is available to check it');
-  }
-  const prompt = buildPrompt('readOnlyClassifier', { dbType, query });
-
-  let raw;
-  try {
-    raw = await helpers.callAI(prompt.text, {
-      maxTokens: READ_ONLY_CLASSIFIER_MAX_TOKENS, provider, promptMeta: prompt.meta,
-    });
-  } catch (err) {
-    return blocked(`the safety check could not complete (${err.message || String(err)})`);
-  }
-  const text = String(raw || '');
-  const m = text.match(/"?readonly"?\s*:\s*(true|false)/i);
-  if (m) return { readOnly: m[1].toLowerCase() === 'true', failed: false, reason: '' };
-  // No explicit field — only trust a bare, unambiguous "true".
-  if (/\btrue\b/i.test(text) && !/\bfalse\b/i.test(text)) {
-    return { readOnly: true, failed: false, reason: '' };
-  }
-  // A reply we cannot read is not a verdict. Fail closed, but say so — reporting
-  // it as "classified as data-modifying" sends the agent off to build a workflow
-  // for what may well be an ordinary SELECT.
-  if (!text.trim()) return blocked('the safety check returned an empty reply');
-  return { readOnly: false, failed: false, reason: '' };
+// Read-only check — rules, not an AI model (chat/readOnlyQuery.js): SQL through
+// node-sql-parser plus a dialect-aware token scan, MongoDB / vector / REST by
+// operation and method. Same answer every time, and no AI key needed, so the
+// MCP server's run_query works on an install with no AI provider set up.
+// `helpers` and `provider` stay in the signature for the callers.
+async function classifyQueryReadOnly({ dbType, query }) {
+  const verdict = readOnlyQuery.checkReadOnly({ dbType, query });
+  return { readOnly: verdict.readOnly, failed: false, reason: verdict.reason || '' };
 }
 
 // Return a helpers clone whose runQuery is READ-ONLY. The chat assistant hands
@@ -642,7 +616,7 @@ async function classifyQueryReadOnly({ helpers, provider, dbType, query }) {
 // on the chat path: the workflow EXECUTION path (executeBuild → transformer /
 // output nodes) passes the unwrapped helpers and keeps its write capability.
 // Identical queries are classified once and cached, so a function that reuses
-// the same query in a loop pays the classifier cost only on the first call.
+// the same query in a loop is checked only on the first call.
 function readOnlyHelpers(helpers, provider) {
   if (!helpers || typeof helpers.runQuery !== 'function') return helpers;
   const cache = new Map();
@@ -652,24 +626,21 @@ function readOnlyHelpers(helpers, provider) {
       const connKey = typeof connection === 'string' ? connection : (connection?.name || connection?.id || '');
       cacheKey = JSON.stringify([connKey, query, dbPath]);
     } catch (_) { cacheKey = null; }
-    let ok = cacheKey != null && cache.has(cacheKey) ? cache.get(cacheKey) : undefined;
-    if (ok === undefined) {
+    let verdict = cacheKey != null && cache.has(cacheKey) ? cache.get(cacheKey) : undefined;
+    if (verdict === undefined) {
       const dbType = resolveDbType(helpers, connection);
-      const verdict = await classifyQueryReadOnly({ helpers, provider, dbType, query });
-      // Only a real verdict is cached. Caching a FAILED check would make one
-      // truncated call block that query for the rest of the run, long after the
-      // transient problem cleared.
+      verdict = await classifyQueryReadOnly({ helpers, provider, dbType, query });
+      // Only a real verdict is cached.
       if (verdict.failed) {
         throw new Error(
           `ctx.runQuery could not verify this query is read-only, so it was not run: ${verdict.reason}.`,
         );
       }
-      ok = verdict.readOnly;
-      if (cacheKey != null) cache.set(cacheKey, ok);
+      if (cacheKey != null) cache.set(cacheKey, verdict);
     }
-    if (!ok) {
+    if (!verdict.readOnly) {
       throw new Error(
-        'ctx.runQuery is read-only here: this query was classified as data-modifying and was blocked. '
+        `ctx.runQuery is read-only here and this query was blocked: ${verdict.reason}. `
         + 'Generated code in analysis mode can READ any connection but cannot write. To change data, build a workflow.',
       );
     }
@@ -873,8 +844,8 @@ const SHARED_TOOLS = {
     }
     if (!verdict.readOnly) {
       throw new Error(
-        'run_query only runs read-only (SELECT-style) queries. This query was classified as '
-        + 'data-modifying and was blocked. Writes only happen when a BUILT workflow executes '
+        `run_query only runs read-only (SELECT-style) queries, and this one was blocked: ${verdict.reason}. `
+        + 'Writes only happen when a BUILT workflow executes '
         + '(via NodeExecution), never through run_query — if the user wants to change data, build '
         + 'a workflow with plan_workflow_build.',
       );
