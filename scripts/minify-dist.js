@@ -22,6 +22,7 @@ const PUBLIC_ENTRIES = [
   'SqliteConnectionPool.js',
   'ChatPrompts',
   'chat',
+  'dashboards',
   'database',
   'docs',
   'duckdb',
@@ -40,6 +41,19 @@ const PUBLIC_ENTRIES = [
 ];
 
 const SKIP = /\.(map|log)$|^\.DS_Store$|^\._/;
+
+// public/ is also the CRA static folder, so it holds a few files the main
+// process never loads. Everything else there must be listed above: a folder
+// left off the list is missing from the packaged app, and the app then fails
+// at startup with "Cannot find module" (as public/dashboards once did).
+const NOT_RUNTIME = new Set(['index.html', 'manifest.json', 'robots.txt', 'favicon.ico']);
+const unlisted = fs.readdirSync(path.join(ROOT, 'public'))
+  .filter((e) => !SKIP.test(e) && !NOT_RUNTIME.has(e) && !PUBLIC_ENTRIES.includes(e)
+    && !/\.(png|jpe?g|svg|ico|gif|webp)$/i.test(e));
+if (unlisted.length) {
+  console.error(`[minify-dist] public/ entries missing from PUBLIC_ENTRIES (they would not ship): ${unlisted.join(', ')}`);
+  process.exit(1);
+}
 
 let minified = 0;
 let copied = 0;
