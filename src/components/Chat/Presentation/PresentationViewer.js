@@ -539,6 +539,55 @@ export function InlineDashboard({ presentation }) {
   );
 }
 
+/**
+ * The dashboard laid out for paper: page width, no animation, no contents
+ * rail. Rendered straight into <body> as a .tl-pres-root, which is the one
+ * thing the print stylesheet keeps, and parked off screen while it waits —
+ * so printing the window yields just this. The Dashboards popup mounts it for
+ * the length of an export and unmounts it afterwards.
+ */
+export function PrintDashboard({ presentation }) {
+  const scrollRef = useRef(null);
+  const colors = useMemo(() => seriesColorMap(presentation), [presentation]);
+  return createPortal(
+    <SeriesColors.Provider value={colors}>
+      <div className="tl-pres-root" aria-hidden="true" style={{
+        position: 'fixed', top: 0, left: -20000, width: PRINT_WIDTH, background: P.page,
+        fontFamily: FONT, color: P.ink, pointerEvents: 'none',
+      }}>
+        <style>{STYLES}</style>
+        <div ref={scrollRef} className="tl-pres-page" style={{ width: PRINT_WIDTH }}>
+          <Dashboard presentation={presentation} animate={false} printing scrollRef={scrollRef} />
+        </div>
+      </div>
+    </SeriesColors.Provider>,
+    document.body,
+  );
+}
+
+/**
+ * Save a dashboard as a PDF. `mountPrintView(true)` must render
+ * <PrintDashboard>; it is given a moment for Chart.js to size its canvases at
+ * page width before the window is printed. Resolves to
+ * { ok, filePath } | { canceled } | { error }.
+ */
+export async function exportDashboardPdf(presentation, mountPrintView) {
+  const api = window.electronAPI?.chat?.exportPresentationPdf;
+  if (!api) return { error: 'PDF export is only available in the desktop app.' };
+  mountPrintView(true);
+  await new Promise((r) => setTimeout(r, 500));
+  try {
+    const res = await api({ title: presentation.title || 'Dashboard' });
+    if (res?.success) return { ok: true, filePath: res.filePath };
+    if (res?.canceled) return { canceled: true };
+    return { error: `Export failed: ${res?.message || 'unknown error'}` };
+  } catch (err) {
+    return { error: `Export failed: ${err.message || String(err)}` };
+  } finally {
+    mountPrintView(false);
+  }
+}
+
 // ── Viewer shell ──────────────────────────────────────────────────────────
 
 export default function PresentationViewer({ presentation: initial, onClose, onChange, savedId = null, startPresenting = false }) {

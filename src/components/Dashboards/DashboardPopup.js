@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal } from 'antd';
 import { C, SANS, Btn, fullscreenModalProps } from '../Workflows/_designShared';
 import {
-  InlineDashboard, PresentOverlay, useRefresh, formatDateTime, REFRESH_UNAVAILABLE,
+  InlineDashboard, PresentOverlay, PrintDashboard, exportDashboardPdf,
+  useRefresh, formatDateTime, REFRESH_UNAVAILABLE,
 } from '../Chat/Presentation/PresentationViewer';
 import { aggregate, formatCompact, kpiDelta } from '../Chat/Presentation/presentationData';
 
@@ -36,7 +37,7 @@ const setChatContext = (ctx) => window.dispatchEvent(new CustomEvent('ternlux:ch
 
 /**
  * A dashboard opened as a popup, the same way a workflow opens in its editor.
- * The only controls are Refresh and a ⋮ menu (Present, Delete), plus the ✕
+ * The only controls are Refresh and a ⋮ menu (Present, Export PDF, Delete), plus the ✕
  * that closes it. Used by the Dashboards tab and by the chat's dashboard card.
  *
  *   savedId   set for a saved dashboard: Refresh updates it in the local store.
@@ -109,9 +110,23 @@ export default function DashboardPopup({
   // Stable: present mode re-enters full screen whenever this changes.
   const exitPresent = useCallback(() => setPresenting(false), []);
   useEffect(() => { setCurrent(presentation); }, [presentation]);
+  const [printView, setPrintView] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportNote, setExportNote] = useState(null);
+
+  const exportPdf = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setExportNote(null);
+    const res = await exportDashboardPdf(current, setPrintView);
+    setExporting(false);
+    if (res.ok) setExportNote({ text: `Saved to ${res.filePath}` });
+    else if (res.error) setExportNote({ text: res.error, error: true });
+  };
 
   const onRefreshed = useCallback((next, saved) => {
     setCurrent(next);
+    setExportNote(null);
     if (onChange) onChange(next, saved);
   }, [onChange]);
   const { refresh, busy, error, errorDetail, canRefresh } = useRefresh({ presentation: current, savedId, onChange: onRefreshed });
@@ -156,8 +171,8 @@ export default function DashboardPopup({
               <div style={{ fontSize: 14, fontWeight: 650, color: C.text, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {current.title}
               </div>
-              <div title={errorDetail || undefined} style={{ fontSize: 11.5, color: error ? C.red : C.dim, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {error || (canRefresh ? `Last refreshed ${formatDateTime(current.refreshedAt || current.createdAt)}` : REFRESH_UNAVAILABLE)}
+              <div title={errorDetail || exportNote?.text || undefined} style={{ fontSize: 11.5, color: error || exportNote?.error ? C.red : C.dim, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {error || (exporting ? 'Exporting PDF…' : null) || exportNote?.text || (canRefresh ? `Last refreshed ${formatDateTime(current.refreshedAt || current.createdAt)}` : REFRESH_UNAVAILABLE)}
               </div>
             </div>
             <Btn variant="primary" onClick={refresh} disabled={!canRefresh || busy}>
@@ -165,6 +180,7 @@ export default function DashboardPopup({
             </Btn>
             <Kebab items={[
               { label: 'Present', onClick: () => setPresenting(true) },
+              { label: exporting ? 'Exporting…' : 'Export PDF', onClick: exportPdf },
               ...(onDelete ? [{ label: 'Delete', danger: true, onClick: confirmDelete }] : []),
             ]} />
             <button
@@ -187,6 +203,7 @@ export default function DashboardPopup({
         </div>
       </Modal>
       {presenting && <PresentOverlay presentation={current} onExit={exitPresent} />}
+      {printView && <PrintDashboard presentation={current} />}
     </>
   );
 }
