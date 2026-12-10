@@ -52,6 +52,7 @@ const OVERSCAN = 8;        // rows rendered off-screen each way, to hide scroll
 const GUTTER_W = 46;
 const COL_MIN = 90;
 const COL_MAX = 420;
+const COL_DRAG_MIN = 40;   // narrowest a column can be dragged to
 const CHAR_W = 6.7;        // ~1ch at 11.5px in this monospace face
 const WIDTH_SAMPLE = 150;  // rows sampled to size columns
 
@@ -69,6 +70,12 @@ const gridStyles = {
   colType: { fontSize: 9, color: C.dim },
   nullCell: { fontSize: 10.5, color: C.dim, fontStyle: 'italic' },
   spacerCell: { padding: 0, border: 0 },
+  // Sits over the header's right border; the header is sticky, so this is
+  // positioned against it.
+  resizeHandle: {
+    position: 'absolute', top: 0, right: -1, width: 7, height: '100%',
+    cursor: 'col-resize', zIndex: 3, touchAction: 'none',
+  },
 };
 
 /** Column pixel widths, measured once per result from a sample of its rows. */
@@ -204,7 +211,51 @@ export const Grid = ({ result, onOpenRow, openRow, selection, onSelect }) => {
     return m;
   }, [order, allRows.length]);
 
-  const widths = useMemo(() => measureWidths(columns, allRows), [columns, allRows]);
+  const measured = useMemo(() => measureWidths(columns, allRows), [columns, allRows]);
+  // Widths the user dragged, by column name. A new column set starts fresh;
+  // new rows for the same columns keep what was dragged.
+  const [dragged, setDragged] = useState({});
+  const columnKey = columns.map((c) => c.name).join('\u0000');
+  useEffect(() => { setDragged({}); }, [columnKey]);
+  const widths = useMemo(
+    () => columns.map((c, i) => (dragged[c.name] != null ? dragged[c.name] : measured[i])),
+    [columns, measured, dragged],
+  );
+  // Set while a resize drag is live, so the click that ends it doesn't sort.
+  const resizing = useRef(false);
+
+  const startResize = (e, name, startWidth) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    resizing.current = true;
+    const startX = e.clientX;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = 'col-resize';
+    const onMove = (ev) => {
+      const w = Math.max(COL_DRAG_MIN, Math.round(startWidth + ev.clientX - startX));
+      setDragged((prev) => (prev[name] === w ? prev : { ...prev, [name]: w }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.style.cursor = prevCursor;
+      // The header's click fires after pointerup; let it see the flag first.
+      setTimeout(() => { resizing.current = false; }, 0);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const resetWidth = (e, name) => {
+    e.stopPropagation();
+    setDragged((prev) => {
+      if (!(name in prev)) return prev;
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
+  };
   const totalWidth = useMemo(
     () => widths.reduce((n, w) => n + w, GUTTER_W), [widths],
   );
@@ -396,12 +447,12 @@ export const Grid = ({ result, onOpenRow, openRow, selection, onSelect }) => {
         <thead>
           <tr>
             <th style={gridStyles.gutterHead} />
-            {columns.map((col) => {
+            {columns.map((col, ci) => {
               const active = sort && sort.column === col.name;
               return (
                 <th
                   key={col.name}
-                  onClick={() => cycleSort(col.name)}
+                  onClick={() => { if (!resizing.current) cycleSort(col.name); }}
                   title={`${col.name} · ${col.type}`}
                   style={{
                     position: 'sticky', top: 0, zIndex: 2, height: HEAD_H,
@@ -411,6 +462,17 @@ export const Grid = ({ result, onOpenRow, openRow, selection, onSelect }) => {
                     overflow: 'hidden',
                   }}
                 >
+                  <div
+                    data-col-resize={col.name}
+                    // A pointer affordance only: keep its tooltip out of the
+                    // header's accessible name ("region VARCHAR").
+                    aria-hidden="true"
+                    onPointerDown={(e) => startResize(e, col.name, widths[ci])}
+                    onClick={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => resetWidth(e, col.name)}
+                    title="Drag to resize · double-click to fit"
+                    style={gridStyles.resizeHandle}
+                  />
                   <div style={gridStyles.headInner}>
                     <span style={{
                       fontSize: 10.5, fontWeight: 700, color: active ? C.accent : C.text,
