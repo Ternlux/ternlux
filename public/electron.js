@@ -4016,6 +4016,16 @@ async function buildSkillHelpers(defaultDbPath = null) {
     pluginManager,
     getFullConfig,
     fetchTools: require('./lib/fetchTools'),
+    // ctx.mcp(connection): the tools of a saved MCP server connection, on a
+    // pooled session (lib/mcpClient). Credentials stay in the main process.
+    mcpFor: async (ref) => {
+      const conn = findConnection(connections, ref);
+      if (!conn) throw new Error(`Connection not found: ${ref}`);
+      if (conn.dbType !== 'mcp-server') throw new Error(`"${conn.name}" is not an MCP server connection.`);
+      const id = conn.id || conn._id;
+      const full = await getFullConfig(id, conn.dbConfig || {});
+      return require('./lib/mcpClient').helperFor(id, full);
+    },
     // Start-node trigger registration, bound to executeWorkflowFromTrigger so
     // the headless workflow builder can register a CRON job / file watcher the
     // same way StartNodeChat.handleSave does in the renderer. Mirrors the
@@ -6011,6 +6021,8 @@ app.on('before-quit', async (event) => {
   telegram.stop();
   slack.stop();
   try { await mcpServer.stop(); } catch (_) { /* quitting anyway */ }
+  // Stop the local MCP servers that MCP connections started.
+  try { await require('./lib/mcpClient').closeAll(); } catch (_) { /* quitting anyway */ }
 
   // Stop any running local model servers.
   try { await localModelRuntime.shutdown(); } catch (_) { /* quitting anyway */ }

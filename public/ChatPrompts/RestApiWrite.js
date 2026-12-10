@@ -12,7 +12,7 @@
  * inside string literals, values filled in by the main process.
  */
 
-const { placeholdersFor, paramGuidance, authGuidance, liveContextSection } = require('./RestApi');
+const { placeholdersFor, paramGuidance, authGuidance, liveContextSection, endpointNotesSection } = require('./RestApi');
 
 function columnsText(columns) {
   const list = (columns || []).map((c) => (typeof c === 'string' ? c : `${c.name}${c.type ? ` (${c.type})` : ''}`));
@@ -54,7 +54,16 @@ const RestApiWritePrompts = {
     // (see RestApi.restApiAnalysisRequest).
     connectorPlaceholders = [],
     liveContext = '',
+    // The user's own description of the API's endpoints (connection form).
+    endpointNotes = '',
+    // An MCP server connection: its own prompt (McpTools.js), same JSON out.
+    mcp = false,
   }) => {
+    if (mcp) {
+      // eslint-disable-next-line global-require
+      return require('./McpTools').mcpWriteRequest({ userRequest, connectionName, liveContext, sourceColumns, sampleRows, currentCode });
+    }
+    const notesSection = endpointNotesSection(endpointNotes);
     const authType = connectionAuthType || 'none';
     const paramKeys = Array.isArray(connectionParamKeys) ? connectionParamKeys : [];
     const vocabulary = [...new Set([...placeholdersFor(authType, paramKeys), ...(connectorPlaceholders || [])])];
@@ -84,7 +93,9 @@ ${presetReference}
 This is a generic REST connection: there is no vendor reference. Use the
 endpoint and body the user describes; ask when the request does not say which
 URL to call or what a record's body looks like.
-`}${liveContext ? `
+`}${notesSection ? `
+${notesSection}
+` : ''}${liveContext ? `
 ${liveContextSection(liveContext)}
 ` : ''}${selectedEndpoint ? `
 **Endpoint picked in the Output form**

@@ -700,6 +700,24 @@ const SHARED_TOOLS = {
       missing,
     };
   },
+  async list_mcp_tools({ helpers }, args) {
+    const ref = String(args.connection || '').trim();
+    if (!ref) throw new Error('connection is required');
+    if (typeof helpers.mcpFor !== 'function') throw new Error('MCP connections are not available here');
+    const mcp = await helpers.mcpFor(ref);
+    const tools = await mcp.listTools();
+    return {
+      connection: ref,
+      toolCount: tools.length,
+      tools: tools.slice(0, 200).map((t) => ({
+        name: t.name,
+        description: String(t.description || '').slice(0, 600),
+        arguments: t.inputSchema || null,
+        readOnly: !!(t.annotations && t.annotations.readOnlyHint),
+      })),
+      howToCall: `run_javascript, with a request that names the connection and tool: the function calls ctx.mcp('${ref}').callTool(name, args).`,
+    };
+  },
   async list_connections({ helpers }) {
     return helpers.connections.map(summarizeConnection);
   },
@@ -1023,9 +1041,68 @@ function describeConnectionForCode(c) {
     ? c.dbConfig.apiParams.map((p) => p && p.key).filter(Boolean)
     : (Array.isArray(c.dbConfig?.apiParamKeys) ? c.dbConfig.apiParamKeys : null);
   if (keys && keys.length) out.apiParamKeys = keys;
+  // The user's own description of a REST connection's endpoints.
+  if (typeof c.dbConfig?.endpointNotes === 'string' && c.dbConfig.endpointNotes.trim()) {
+    out.endpointNotes = c.dbConfig.endpointNotes.trim().slice(0, 6000);
+  }
   const apiReference = apiReferenceForCtx(c);
   if (apiReference) out.apiReference = apiReference;
   return out;
+}
+
+/**
+ * What the approval card must say about MCP tools in generated code. A chat
+ * run is otherwise read-only, but an MCP tool can change data on its server,
+ * so every tool the code calls that the server does not mark read-only is
+ * named. A call whose tool name is not a plain string counts as a write: it
+ * cannot be checked. Returns '' when the code only reads.
+ */
+async function mcpWriteWarning(code, helpers) {
+  const src = String(code || '');
+  if (!/\bmcp\b/.test(src) || !/callTool(Raw)?\s*\(/.test(src)) return '';
+  const connNames = [...src.matchAll(/ctx\.mcp\(\s*(['"`])([^'"`]+)\1/g)].map((m) => m[2]);
+  const calls = [...src.matchAll(/callTool(?:Raw)?\s*\(\s*(?:(['"`])([\w.:-]+)\1)?/g)].map((m) => m[2] || null);
+  const readOnly = new Set();
+  for (const name of [...new Set(connNames)]) {
+    try {
+      const tools = await (await helpers.mcpFor(name)).listTools();
+      tools.filter((t) => t.annotations && t.annotations.readOnlyHint === true).forEach((t) => readOnly.add(t.name));
+    } catch (_) { /* unreachable: nothing is known to be read-only */ }
+  }
+  const writes = [...new Set(calls.map((t) => t || 'a tool chosen at run time'))].filter((t) => !readOnly.has(t));
+  if (!writes.length) return '';
+  const where = connNames.length ? [...new Set(connNames)].join(', ') : 'an MCP server';
+  return `This code calls MCP tools that can change data on ${where}: ${writes.join(', ')}. `
+    + 'It is not read-only; approve it only if you want that change made.';
+}
+
+/**
+ * The tool list of each MCP server connection the request names, added to its
+ * reference, so the generator writes ctx.mcp calls with real tool names and
+ * arguments rather than the ones the main agent remembered to spell out.
+ * Only the connections named (or the only MCP connection, when the request
+ * says "MCP"): listing tools can start a local server.
+ */
+async function withMcpToolLists(described, helpers, request) {
+  const all = helpers.connections || [];
+  const mcpConns = all.filter((c) => c.dbType === 'mcp-server');
+  if (!mcpConns.length) return described;
+  const text = String(request || '').toLowerCase();
+  const wanted = mcpConns.filter((c) => c.name && text.includes(String(c.name).toLowerCase()));
+  if (!wanted.length && mcpConns.length === 1 && /\bmcp\b/.test(text)) wanted.push(mcpConns[0]);
+  if (!wanted.length) return described;
+  // eslint-disable-next-line global-require
+  const { liveApiContext } = require('../lib/apiPresets');
+  return Promise.all(described.map(async (d, i) => {
+    const conn = all[i];
+    if (!wanted.includes(conn)) return d;
+    try {
+      const tools = await liveApiContext(conn, helpers, { request, mode: 'read' });
+      return tools ? { ...d, apiReference: `${d.apiReference || ''}\n\n${tools}` } : d;
+    } catch (err) {
+      return { ...d, apiReference: `${d.apiReference || ''}\n\n(Its tool list could not be read: ${err.message}. Call ctx.mcp(...).listTools() first.)` };
+    }
+  }));
 }
 
 // run_javascript — generate a one-off async transform(records, ctx) function
@@ -1099,7 +1176,7 @@ async function runJavascriptTool({ helpers, provider }, args) {
   // ctx.getColumns at run time when it needs more than the catalogue.
   const prompt = skill.buildChatFunctionPrompt({
     userRequest: request,
-    connections: (helpers.connections || []).map(describeConnectionForCode),
+    connections: await withMcpToolLists((helpers.connections || []).map(describeConnectionForCode), helpers, request),
     aiProviders: helpers.aiProviders || [],
     embeddingProviders: helpers.embeddingProviders || [],
     schemaContext: [],
@@ -1136,11 +1213,13 @@ async function runJavascriptTool({ helpers, provider }, args) {
     records,
   });
 
+  const warning = await mcpWriteWarning(parsed.transformFunction, helpers).catch(() => '');
   return {
     ran: false,
     awaitingApproval: true,
     explanation: parsed.explanation || '',
     transformFunction: parsed.transformFunction,
+    ...(warning ? { warning } : {}),
     __pendingApproval: {
       kind: 'javascript',
       runToken,
@@ -1148,6 +1227,7 @@ async function runJavascriptTool({ helpers, provider }, args) {
       explanation: parsed.explanation || '',
       transformFunction: parsed.transformFunction,
       inputRecordCount: Array.isArray(records) ? records.length : 0,
+      ...(warning ? { warning, writes: true } : {}),
     },
   };
 }
@@ -1311,7 +1391,7 @@ async function buildPresentationTool({ helpers, rawHistory, message }, args) {
 const MAIN_TOOLS = new Set([
   'list_docs', 'read_doc',
   'list_workflows', 'get_workflow', 'get_workflow_nodes',
-  'list_connections', 'get_connection',
+  'list_connections', 'get_connection', 'list_mcp_tools',
   'list_executions', 'get_execution',
   'list_dashboards', 'get_dashboard',
   'get_tables', 'get_columns', 'run_query',
@@ -1323,7 +1403,7 @@ const MAIN_TOOLS = new Set([
 ]);
 
 const WORKFLOW_TOOLS = new Set([
-  'list_connections', 'get_connection',
+  'list_connections', 'get_connection', 'list_mcp_tools',
   'list_workflows', 'get_workflow', 'get_workflow_nodes',
   'get_tables', 'get_columns', 'run_query',
   // The sub-agent's one "act" tool, and it is here for a single reason: an API
@@ -3502,6 +3582,7 @@ function describeLookup(a) {
     case 'get_tables': line = `Listed the tables in **${where}**`; break;
     case 'get_columns': line = `Read the columns of **${where}**`; break;
     case 'read_doc': line = `Read the doc \`${args.path || ''}\``; break;
+    case 'list_mcp_tools': line = `Listed the tools of **${args.connection || ''}**`; break;
     case 'http_request': line = `Called \`${clip(`${args.method || 'GET'} ${args.url || ''}`, 140)}\``; break;
     case 'run_javascript': line = `Ran a generated function: ${clip(args.request, 140)}`; break;
     default: line = `\`${a.tool}\` ${clip(canonicalArgs(args), 100)}`;
@@ -4442,6 +4523,7 @@ async function refreshPresentation({ presentation, helpers }) {
 }
 
 module.exports = {
+  _mcpWriteWarning: mcpWriteWarning,
   refreshPresentation,
   _schemaForBrief: schemaForBrief,
   runReadOnlyQuery,

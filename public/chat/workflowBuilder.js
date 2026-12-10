@@ -1801,6 +1801,9 @@ async function buildDataSourceConfig({ stepPrompt, helpers, warnings, connection
       // Fresh from the account each build — a GA4 custom dimension or a
       // Salesforce field added since the connection was made is listed.
       liveContext: await liveApiContext(conn, helpers, { request: stepPrompt, mode: 'read' }),
+      endpointNotes: conn.dbConfig?.endpointNotes || '',
+      mcp: conn.dbType === 'mcp-server',
+      connectionName: conn.name,
     });
     const out = await callJsonResumable(helpers, restPrompt, { chatHistory: chatToHistory(chat) }, { stage: 'dataSource:restAnalysis', resumed: resumedCalls });
     if (out.action !== 'create_plan' || !out.code) {
@@ -5296,6 +5299,8 @@ async function buildApiWriteSpec({
     presetReference: apiReferenceForPlaceholders(conn, { mode: 'write' }),
     connectorPlaceholders: connectorPlaceholders(conn),
     liveContext: await liveApiContext(conn, helpers, { request: stepPrompt, mode: 'write' }),
+    endpointNotes: conn.dbConfig?.endpointNotes || '',
+    mcp: conn.dbType === 'mcp-server',
     sourceColumns,
     sampleRows,
     writeMode,
@@ -5515,8 +5520,11 @@ saved LanceDB connection) or a local "lancedb" file. Add these fields:
   null — ids then come from a hash of the whole row, so a row whose fields
   change becomes a new record and the old one stays until a truncate.
 
-For a REST API connection (dbType "rest-api") — the rows are SENT to that API,
-creating or updating records there (a CRM, a spreadsheet app, a mailing list):
+For an API connection — a REST API (dbType "rest-api"), any connection with
+dbCategory "API", and an MCP server (dbType "mcp-server", whose tools receive
+the rows) — the rows are SENT to it, creating or updating records there (a CRM,
+a spreadsheet app, a mailing list, an MCP tool). outputType is "api" for all of
+them, never anything else:
 { "outputSettings": { "outputType": "api", "connectionId": "<id-from-list>", "writeMode": "create"|"upsert", "upsertKeys": ["<source column>"]|null } }
 - writeMode "upsert" when re-runs should update what is already there (match on
   an email or external id column), "create" when every row is a new record.
@@ -5550,8 +5558,14 @@ For a local file output:
 Return ONLY the JSON object.`;
   const out = await timedCall('output:gen', prompt, () => callJson(helpers, prompt));
   console.log('buildOutputConfig: ', out)
+  // Any destination that is an API connection is an API output, whatever the
+  // model called it ("mcp", "rest"…): an invented type used to reach the
+  // runner and fail there with "Invalid output type".
+  const apiDest = out.outputSettings && out.outputSettings.outputType !== 'local'
+    ? apiConnectionFor(out.outputSettings.connectionId, helpers.connections) : null;
+  if (apiDest && out.outputSettings.outputType !== 'api') out.outputSettings.outputType = 'api';
   if (out.outputSettings?.outputType === 'api') {
-    const conn = apiConnectionFor(out.outputSettings.connectionId, helpers.connections);
+    const conn = apiDest || apiConnectionFor(out.outputSettings.connectionId, helpers.connections);
     if (!conn) {
       throw new Error(`Output: "${out.outputSettings.connectionId}" is not a saved REST API connection. Pick one of the API connections and build again.`);
     }

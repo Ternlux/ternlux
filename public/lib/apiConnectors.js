@@ -66,7 +66,7 @@ function templateFields(reference) {
 
 /** Placeholder names a connector's code may use: {{ACCESS_TOKEN}}, {{DEVELOPER_TOKEN}}… */
 function connectorPlaceholderNames(plugin) {
-  if (!isApiConnector(plugin)) return [];
+  if (!isApiConnector(plugin) || plugin.mcp) return [];
   return templateFields(plugin.apiReference).map((f) => `{{${fieldToken(f)}}}`);
 }
 
@@ -310,9 +310,65 @@ function withOAuthFields(plugin) {
   return { ...(plugin.configSchema || {}), fields: [...top, ...fields, ...hidden] };
 }
 
+/**
+ * An MCP server connection (`mcp: true`): its test connects and lists the
+ * tools, its live context is that tool list, and its reference tells the AI
+ * to call tools through the `mcp` helper instead of making HTTP requests.
+ */
+function completeMcpConnector(out) {
+  // Required lazily: only an MCP connection needs the client.
+  // eslint-disable-next-line global-require
+  const mcpClient = require('./mcpClient');
+  if (typeof out.testConnection !== 'function') {
+    out.testConnection = async (config = {}) => {
+      try {
+        const { serverInfo, tools } = await mcpClient.probe(config);
+        const who = serverInfo && serverInfo.name ? `"${serverInfo.name}"` : 'the MCP server';
+        const names = tools.map((t) => t.name);
+        const list = names.length ? `: ${names.slice(0, 25).join(', ')}${names.length > 25 ? ', …' : ''}` : '';
+        return {
+          success: true,
+          message: `Connected to ${who}. ${names.length} tool${names.length === 1 ? '' : 's'} available${list}.`,
+          tools: tools.map((t) => ({ name: t.name, description: t.description || '' })),
+        };
+      } catch (err) {
+        return { success: false, message: err.message };
+      }
+    };
+  }
+  if (typeof out.getLiveContext !== 'function') {
+    out.getLiveContext = async (config, { connectionId = null } = {}) => {
+      const session = await mcpClient.sessionFor(connectionId || 'live', config);
+      const tools = await session.listTools();
+      const head = session.serverInfo && session.serverInfo.name ? `MCP server "${session.serverInfo.name}"` : 'This MCP server';
+      const instructions = session.instructions ? `\nThe server's own instructions: ${session.instructions.replace(/\s+/g, ' ').slice(0, 1500)}` : '';
+      return `${head} offers ${tools.length} tool${tools.length === 1 ? '' : 's'}:${instructions}\n${mcpClient.describeTools(tools)}`;
+    };
+  }
+  out.describeReference = ({ mode = 'read', connectionName = '', forCtx = false } = {}) => {
+    const call = forCtx
+      ? `const mcp = ctx.mcp('${connectionName}');\n  const value = await mcp.callTool('tool_name', { /* arguments */ });`
+      : 'const value = await mcp.callTool(\'tool_name\', { /* arguments */ });';
+    return [
+      `"${connectionName || 'This connection'}" is an MCP server, not a REST API. Do NOT use axios or any URL for it, and there are no {{PLACEHOLDER}} credentials: the connection signs in by itself.`,
+      forCtx
+        ? 'Call its tools through ctx.mcp(connection), which has callTool(name, args) and listTools().'
+        : 'The function\'s argument also has `mcp` ({ axios, tools, mcp }). Call the server\'s tools with it: mcp.callTool(name, args) and mcp.listTools().',
+      `Example:\n  ${call}`,
+      'callTool returns the tool\'s result already parsed: its structured content when it has one, otherwise the JSON in its text output (or the text itself). It throws when the tool reports an error. Look at what comes back and turn it into an array of flat row objects.',
+      'Use ONLY tool names and arguments from the tool list below. Never invent a tool. Call tools one at a time, and do not loop more than the request needs.',
+      mode === 'write'
+        ? 'To send rows, call the tool that creates or changes records once per row (or once per batch if the tool takes a list), with arguments built from the row. Return { sent, failed } as usual.'
+        : 'Only call tools that read. Never call a tool that creates, changes, sends or deletes something while fetching data.',
+    ].join('\n\n');
+  };
+  return out;
+}
+
 function completeApiConnector(plugin, axios = require('axios')) {
   if (!isApiConnector(plugin)) return plugin;
   const out = { ...plugin };
+  if (plugin.mcp) completeMcpConnector(out);
   if (plugin.oauth) {
     out.configSchema = withOAuthFields(plugin);
     out.authType = plugin.authType || 'oauth2';
@@ -354,7 +410,7 @@ async function liveContextFor(plugin, connectionId, config, { request = '', mode
   try {
     const resolved = resolveConnectorConfig(plugin, config);
     const axios = require('axios').create({ timeout: 20000, headers: { Accept: 'application/json', ...resolved.connectorHeaders } });
-    const text = String(await plugin.getLiveContext(resolved, { request, mode, axios }) || '').trim();
+    const text = String(await plugin.getLiveContext(resolved, { request, mode, axios, connectionId }) || '').trim();
     liveCache.set(key, { at: Date.now(), text });
     return text;
   } catch (err) {

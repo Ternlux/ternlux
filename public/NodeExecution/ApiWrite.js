@@ -101,6 +101,7 @@ async function writeRowsToApi({
   const loaded = await loadApiFunction({ apiConnectionId, apiConnectionConfig, code: apiWriteCode });
   if (loaded.error) return { success: false, message: loaded.error, rowCount: 0, failedCount: 0, errors: [] };
   const send = loaded.fn;
+  const mcp = loaded.mcp;
   const size = batchSizeOf(batchSize);
   const axios = strictAxios();
   const state = {};
@@ -114,7 +115,7 @@ async function writeRowsToApi({
     let outcome = null;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        outcome = readOutcome(await send({ axios, rows, batchIndex, state, tools: fetchTools }), rows.length);
+        outcome = readOutcome(await send({ axios, rows, batchIndex, state, tools: fetchTools, mcp }), rows.length);
         break;
       } catch (err) {
         const wait = retryAfterMs(err);

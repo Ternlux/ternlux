@@ -41,8 +41,30 @@ function placeholdersFor(authType, paramKeys = []) {
   return [...BASE_PLACEHOLDERS, ...auth, ...custom];
 }
 
+// What the user wrote about their API's endpoints on the connection form.
+// Their words, so it is quoted as given and ranks below a vendor reference.
+const ENDPOINT_NOTES_MAX = 6000;
+function endpointNotesSection(text) {
+  const notes = String(text || '').trim().slice(0, ENDPOINT_NOTES_MAX);
+  if (!notes) return '';
+  return `**The user's notes on this API's endpoints**
+Written by the user on the connection form. Use the paths, parameters, row
+locations and paging they describe instead of guessing; ask when the request
+needs an endpoint these notes do not cover.
+
+${notes}`;
+}
+
 // The account details an API connector fetched for this build.
 function liveContextSection(text) {
+  // An MCP server's live context is its tool list, not account details.
+  if (/^MCP server "|^This MCP server offers/.test(String(text))) {
+    return `**The MCP server's tools right now**
+Listed moments ago by the server itself. Call only these tools, with these
+argument names; a tool the request needs that is not listed does not exist — ask.
+
+${text}`;
+  }
   return `**The user's account right now**
 Fetched moments ago with the user's own token. Use these exact IDs, names and
 field API names instead of guessing them; a value the request names that is
@@ -201,7 +223,18 @@ const RestApiPrompts = {
     // The user's account as it is right now (properties, objects, custom
     // fields…), fetched with their token for this build. '' when none.
     liveContext = '',
+    // The connection's "Endpoints" field: the user's own description of the
+    // API's endpoints. '' when they left it empty.
+    endpointNotes = '',
+    // An MCP server connection: its own prompt (McpTools.js), same JSON out.
+    mcp = false,
+    connectionName = '',
   }) => {
+    if (mcp) {
+      // eslint-disable-next-line global-require
+      return require('./McpTools').mcpReadRequest({ userRequest, connectionName, liveContext, currentCollectionName });
+    }
+    const notesSection = endpointNotesSection(endpointNotes);
     const authType = connectionAuthType || 'none';
     const paramKeys = Array.isArray(connectionParamKeys) ? connectionParamKeys : [];
     const vocabulary = [...new Set([...placeholdersFor(authType, paramKeys), ...(connectorPlaceholders || [])])];
@@ -234,6 +267,8 @@ row locations and pagination rules instead of guessing them. The user's request
 still decides WHICH endpoint and filters to use; ask when it does not say.
 
 ${presetReference}
+` : ''}${notesSection ? `
+${notesSection}
 ` : ''}${liveContext ? `
 ${liveContextSection(liveContext)}
 ` : ''}${selectedEndpoint ? `
@@ -352,3 +387,4 @@ module.exports.placeholdersFor = placeholdersFor;
 module.exports.paramGuidance = paramGuidance;
 module.exports.authGuidance = authGuidance;
 module.exports.liveContextSection = liveContextSection;
+module.exports.endpointNotesSection = endpointNotesSection;

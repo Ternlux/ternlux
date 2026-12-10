@@ -45,7 +45,9 @@ export const CONNECTION_TYPES = [
   { key: 'google-sheets', title: 'Google Sheets',        description: 'Connect to Google Sheets via OAuth2.0', category: 'storage', img: LOGO_PREFIX + 'Google_Sheets.png', tone: '#34a853' },
 
   // APIs
-  { key: 'rest-api',      title: 'REST API',      description: 'Generic HTTP endpoint — URL + your own key/value credentials here, request authored on the node', category: 'api', letters: 'API', tone: '#2563eb' },
+  { key: 'rest-api',      title: 'REST API',      description: 'Any HTTP API with a key or token. Add your credentials and describe the endpoints so the assistant knows what to call', category: 'api', letters: 'API', tone: '#2563eb' },
+  { key: 'mcp-server', title: 'MCP server', description: 'Use the tools of any MCP server, remote by URL or local by command, in the chat and in workflows', category: 'api', letters: 'MCP', tone: '#0f766e' },
+  { key: 'rest-api-oauth', title: 'REST API (OAuth 2.0)', description: 'Any HTTP API that signs in with OAuth. Bring your own OAuth app and describe the endpoints so the assistant knows what to call', category: 'api', letters: 'OA', tone: '#2563eb' },
   // Vendor presets of the REST API connector (plugins/connectors/rest-api/presets).
   // Same plugin, a form that asks only for the vendor's token.
   { key: 'rest-api:github',  title: 'GitHub',  description: 'Repos, issues, pull requests, commits and Actions runs — personal access token', category: 'api', img: LOGO_PREFIX_2026_11 + 'GitHub.png', letters: 'GH', tone: '#24292f' },

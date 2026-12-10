@@ -38,7 +38,19 @@ requests, with the same `{{PLACEHOLDER}}` credentials as a fetch. See
 | Field | Required | Sensitive | Notes |
 | --- | --- | --- | --- |
 | Base URL | No | No | — |
+| Endpoints | No | No | Your own description of the endpoints, read by the assistant |
 | Parameters & Credentials | No | Values only | Up to 50 key/value entries |
+
+### Endpoints
+
+Describe the endpoints you want to use, one per line: the path, what it
+returns, where the rows are in the response and how paging works. The
+assistant reads this whenever it writes a fetch or send function for this
+connection, so it calls the right paths instead of guessing them. The text
+is saved as you wrote it and is not encrypted, so keep keys out of it.
+
+For an API that signs in with OAuth instead of a key, use
+[REST API (OAuth 2.0)](oauth-connectors/rest-api-oauth.md).
 
 ### Parameters & Credentials
 

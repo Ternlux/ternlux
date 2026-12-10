@@ -1,0 +1,15 @@
+{
+  "name": "@ternlux/connector-rest-api-oauth",
+  "version": "1.0.0",
+  "description": "REST API connector that signs in with OAuth 2.0, for Ternlux",
+  "main": "index.js",
+  "ternlux": {
+    "type": "connector",
+    "id": "rest-api-oauth",
+    "displayName": "REST API (OAuth 2.0)",
+    "minAppVersion": "1.3.0"
+  },
+  "dependencies": {},
+  "author": "Ternlux",
+  "license": "Apache-2.0"
+}

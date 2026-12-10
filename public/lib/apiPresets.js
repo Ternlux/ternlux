@@ -101,7 +101,9 @@ function connectorAsPreset(plugin) {
   };
 }
 
-function describeConnector(plugin, { credentialRef, mode }) {
+function describeConnector(plugin, { credentialRef, mode, connectionName = '', forCtx = false }) {
+  // An MCP server writes its own: tools, not endpoints.
+  if (typeof plugin.describeReference === 'function') return plugin.describeReference({ mode, connectionName, forCtx });
   const mod = loadPresets();
   if (!mod) return null;
   return mod.describePreset(connectorAsPreset(plugin), { credentialRef, mode });
@@ -123,7 +125,7 @@ function apiReferenceForPlaceholders(conn, { mode = 'read' } = {}) {
   if (preset) return preset;
   const plugin = connectorPluginFor(conn);
   if (!plugin) return null;
-  return describeConnector(plugin, { credentialRef: (key) => `{{${fieldToken(key)}}}`, mode });
+  return describeConnector(plugin, { credentialRef: (key) => `{{${fieldToken(key)}}}`, mode, connectionName: conn.name });
 }
 
 /** The same for a chat run, where values come from ctx.apiCredentials. */
@@ -135,7 +137,10 @@ function apiReferenceForCtx(conn) {
   const text = describeConnector(plugin, {
     credentialRef: (key) => `<values['${key}'] from ctx.apiCredentials('${conn.name}')>`,
     mode: 'read',
+    connectionName: conn.name,
+    forCtx: true,
   });
+  if (plugin.mcp) return text;
   return text && `${text}\n\nAuth: \`const { baseUrl, headers } = await ctx.apiCredentials('${conn.name}')\` gives the base URL and EVERY header these requests need (the access token is already refreshed) — send \`headers\` as-is on each request.`;
 }
 

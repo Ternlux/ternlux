@@ -90,6 +90,20 @@ function buildContext(helpers, secrets = null) {
       return { baseUrl: full.baseUrl || '', params, values, headers };
     },
 
+    // The tools of a saved MCP server connection:
+    //   const mcp = ctx.mcp('my server');
+    //   const value = await mcp.callTool('search', { query: 'x' });
+    // The server is started or reached in the main process; its keys never
+    // reach the function.
+    mcp: (connection) => {
+      if (typeof helpers.mcpFor !== 'function') throw new Error('ctx.mcp is unavailable here');
+      const session = () => helpers.mcpFor(connection);
+      return {
+        listTools: async () => (await session()).listTools(),
+        callTool: async (name, args = {}) => (await session()).callTool(name, args),
+      };
+    },
+
     // Misc.
     axios: helpers.axios,
     // gunzip / parseCsv / parseJsonLines / sleep, for report APIs that hand

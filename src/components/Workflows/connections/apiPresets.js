@@ -28,7 +28,11 @@ export const presetForConnection = (installedPlugins, conn) => {
   const plugin = (installedPlugins || []).find((p) => p.id === conn.dbType);
   // An API connector (Salesforce, GA4…) carries its own endpoint reference in
   // the preset shape, so the endpoint pickers work for it unchanged.
-  if (plugin?.apiReference && conn.dbType !== 'rest-api') return { id: plugin.id, title: plugin.name, ...plugin.apiReference };
+  // One whose endpoints the user describes (REST API (OAuth 2.0)) has no list
+  // to pick from, so it gets no picker.
+  if (plugin?.apiReference && conn.dbType !== 'rest-api') {
+    return plugin.apiReference.userDescribed ? null : { id: plugin.id, title: plugin.name, ...plugin.apiReference };
+  }
   const presetId = conn.dbConfig?.presetId;
   if (!presetId) return null;
   return (plugin?.presets || []).find((p) => p.id === presetId) || null;

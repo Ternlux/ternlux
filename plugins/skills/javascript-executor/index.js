@@ -636,6 +636,12 @@ const CTX_HELPERS_SECTION = `# ctx helpers (all simple, single-call)
     Credentials for a saved API connection: { baseUrl, params }.
     \`params\` is an object keyed by the EXACT key names the user saved on that
     connection, e.g. { 'api key': '...', 'X-Tenant-Id': '...' }.
+- ctx.mcp(connection)                           -> the tools of an MCP server connection (dbType "mcp-server")
+    const mcp = ctx.mcp('my server');
+    const value = await mcp.callTool('tool_name', { ...arguments });   // parsed result; throws on a tool error
+    const tools = await mcp.listTools();                                // [{ name, description, inputSchema }]
+    An MCP server connection has no URL or credentials for you to use: never call it with ctx.axios.
+    Use only tool names and arguments from its tool list.
 - ctx.log(...args)                              -> console log
 
 \`connection\` accepts either the saved connection's name/id, OR — when reading

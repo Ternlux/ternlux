@@ -43,6 +43,8 @@ const CONN_TYPE_CFG = {
   clover_pos: { label: 'Clover POS', color: C.green, bg: C.gD,                    border: 'rgba(5,150,105,0.18)' },
   square_pos: { label: 'Square POS', color: C.violet, bg: C.vD,                   border: 'rgba(124,58,237,0.18)' },
   'rest-api': { label: 'REST API', color: C.accent, bg: C.aD,                     border: 'rgba(37,99,235,0.18)' },
+  'mcp-server': { label: 'MCP server', color: '#0f766e', bg: 'rgba(15,118,110,0.08)', border: 'rgba(15,118,110,0.22)' },
+  'rest-api-oauth': { label: 'REST API (OAuth)', color: C.accent, bg: C.aD,       border: 'rgba(37,99,235,0.18)' },
   // Vendor presets of the REST API connector — keyed like their picker tiles.
   'rest-api:github':  { label: 'GitHub',  color: '#24292f', bg: 'rgba(36,41,47,0.06)',  border: 'rgba(36,41,47,0.2)' },
   'rest-api:hubspot': { label: 'HubSpot', color: '#ff7a59', bg: 'rgba(255,122,89,0.08)', border: 'rgba(255,122,89,0.25)' },

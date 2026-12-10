@@ -1,0 +1,15 @@
+{
+  "name": "@ternlux/connector-mcp-server",
+  "version": "1.0.0",
+  "description": "Use the tools of any MCP server in Ternlux",
+  "main": "index.js",
+  "ternlux": {
+    "type": "connector",
+    "id": "mcp-server",
+    "displayName": "MCP server",
+    "minAppVersion": "1.3.0"
+  },
+  "dependencies": {},
+  "author": "Ternlux",
+  "license": "Apache-2.0"
+}

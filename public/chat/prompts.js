@@ -449,6 +449,7 @@ function stepBudgetNote(stepsLeft, toolMode) {
 const INFO_TOOLS_SECTION = `Information-gathering (use freely to confirm columns, sample data, etc.):
 - list_connections           → connections summary
 - get_connection { id }      → public config (no secrets)
+- list_mcp_tools { connection } → the tools an MCP server connection offers (lists, calls nothing)
 - get_tables { connection }  → tables/collections in a saved connection
 - get_columns { connection, table, schema? } → columns
 - run_query { connection, query, limit? } → sample rows (cap ${MAX_QUERY_ROWS}).
@@ -548,6 +549,7 @@ ${STOP_LOOKING_SECTION}
                               tokens.
 - list_connections           → [{ id, name, dbType, dbCategory, connectionType, tables? }]
 - get_connection { id }      → connection metadata (no secrets)
+- list_mcp_tools { connection } → the tools an MCP server connection offers, with their arguments
 - list_executions { limit?, workflowId? } → recent execution summaries
 - get_execution { id }       → full execution doc with logs
 - list_dashboards            → { saved: [...], inChats: [...] } — dashboards in the
@@ -661,6 +663,10 @@ ${STOP_LOOKING_SECTION}
        (capped at ${MAX_QUERY_ROWS}); you
        can chart it via "visuals". This does NOT save anything — it computes an
        answer to show the user.
+       It is also how to CALL AN MCP SERVER's tools (a connection with dbType
+       "mcp-server"): call list_mcp_tools first, then name the connection, the
+       tool and its arguments in \`request\`; the function calls
+       ctx.mcp(connection).callTool(name, args).
        THIS IS THE ONLY WAY TO CALL AN AUTHENTICATED API. The generated
        function calls \`await ctx.apiCredentials(connection)\` → { baseUrl,
        params }, where \`params\` is keyed by the exact key names the user saved

@@ -6,6 +6,9 @@ clients — can use your saved connections and local files.
 
 It is **off by default**. Turn it on in **Settings → MCP server**.
 
+To go the other way and use another MCP server's tools inside Ternlux, add it
+as a connection: see [MCP server connector](../plugins/connectors/mcp-server.md).
+
 ## What a client can do
 
 You choose one access level. Connected apps that support it get the new tool

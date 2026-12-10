@@ -360,3 +360,62 @@ test('a read-only connector is not offered as a destination', async () => {
   assert.strictEqual(accepts(load('google-analytics')), false);
   assert.strictEqual(accepts(load('salesforce')), true);
 });
+
+// ── REST API (OAuth 2.0): the user's own OAuth app and endpoint notes ──────
+
+test('REST API (OAuth 2.0) builds its sign-in from the URLs and scopes on the form', async () => {
+  const p = load('rest-api-oauth');
+  assert.strictEqual(p.authType, 'oauth2');
+  const names = p.configSchema.fields.map((f) => f.name);
+  for (const n of ['clientId', 'clientSecret', 'baseUrl', 'authorizeUrl', 'tokenUrl', 'scopes', 'endpointNotes', 'accessToken']) {
+    assert.ok(names.includes(n), `field ${n}`);
+  }
+  const res = p.getAuthorizationUrl({
+    clientId: 'cid', state: 'st', authorizeUrl: 'https://auth.example.test/authorize', scopes: 'read, write offline_access',
+  });
+  assert.ok(res.success, res.message);
+  const url = new URL(res.authUrl);
+  assert.strictEqual(url.origin + url.pathname, 'https://auth.example.test/authorize');
+  assert.strictEqual(url.searchParams.get('scope'), 'read write offline_access');
+  assert.strictEqual(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.ok(res.codeVerifier);
+
+  const srv = await mockServer((req) => {
+    if (req.url === '/token') return [200, { access_token: 'at', refresh_token: 'rt', expires_in: 3600 }];
+    if (req.url === '/v1/me') return req.headers.authorization === 'Bearer at' ? [200, { id: 1 }] : [401, { error: 'bad token' }];
+    return [404, {}];
+  });
+  try {
+    const ex = await p.exchangeCodeForTokens({ clientId: 'cid', clientSecret: 'sec', tokenUrl: `${srv.url}/token` }, 'code1');
+    assert.ok(ex.success, ex.message);
+    assert.strictEqual(ex.tokens.accessToken, 'at');
+    assert.match(srv.requests[0].body, /grant_type=authorization_code/);
+
+    const ok = await p.testConnection({ accessToken: 'at', baseUrl: `${srv.url}/v1/`, testPath: '/me' });
+    assert.ok(ok.success, ok.message);
+    const refused = await p.testConnection({ accessToken: 'nope', baseUrl: `${srv.url}/v1`, testPath: 'me' });
+    assert.strictEqual(refused.success, false);
+    assert.match(refused.message, /401/);
+  } finally {
+    await srv.close();
+  }
+
+  const resolved = resolveConnectorConfig(p, { baseUrl: 'https://api.example.test/v1/', accessToken: 'at' });
+  assert.strictEqual(resolved.baseUrl, 'https://api.example.test/v1');
+  assert.strictEqual(resolved.connectorHeaders.Authorization, 'Bearer at');
+  assert.deepStrictEqual(connectorPlaceholderNames(p), ['{{ACCESS_TOKEN}}']);
+});
+
+test('the user\'s endpoint notes reach the REST prompts, read and write', () => {
+  const notes = 'GET /orders — rows in `data`, ?page=N';
+  const read = RestApiPrompts.restApiAnalysisRequest({ userRequest: 'orders', endpointNotes: notes });
+  assert.ok(read.includes("The user's notes on this API's endpoints"));
+  assert.ok(read.includes(notes));
+  const none = RestApiPrompts.restApiAnalysisRequest({ userRequest: 'orders' });
+  assert.ok(!none.includes("The user's notes on this API's endpoints"));
+  const { restApiWriteRequest } = require('../../public/ChatPrompts/RestApiWrite');
+  const write = restApiWriteRequest({ userRequest: 'send', connectionName: 'x', endpointNotes: notes });
+  assert.ok(write.includes(notes));
+  const restField = require('../../plugins/connectors/rest-api').configSchema.fields.find((f) => f.name === 'endpointNotes');
+  assert.ok(restField && restField.type === 'textarea' && !restField.sensitive);
+});

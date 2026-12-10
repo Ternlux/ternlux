@@ -287,6 +287,18 @@ module.exports = {
         helpText: 'Optional. Endpoints authored on the DataSource node can reference this as {{BASE_URL}}.',
       },
       {
+        name: 'endpointNotes',
+        type: 'textarea',
+        label: 'Endpoints',
+        rows: 5,
+        placeholder: 'GET /orders — list of orders, rows in `data`, ?page=N for paging\nGET /customers/{id} — one customer\nPOST /invoices — create an invoice, body { customer_id, amount }',
+        required: false,
+        sensitive: false,
+        helpText: 'Optional. Describe the endpoints you want to use: path, what each returns, where the rows are, '
+          + 'how paging works. The assistant reads this when it writes the request, so it guesses less. '
+          + 'Don\'t put keys or tokens here; this text is not encrypted.',
+      },
+      {
         name: 'apiParams',
         type: 'keyValue',
         label: 'Parameters & Credentials',

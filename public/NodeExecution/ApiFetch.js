@@ -26,6 +26,17 @@ const { normaliseParams, buildParamTokens } = require('../lib/apiPlaceholders');
 const { isAuthRejection } = require('../lib/oauthTokens');
 const fetchTools = require('../lib/fetchTools');
 
+/**
+ * The `mcp` helper a function gets when its connection is an MCP server
+ * (lib/mcpClient): callTool / listTools on a pooled session. Undefined for
+ * every other connection, so REST code is unchanged.
+ */
+function mcpHelperFor(connectionId, fullConfig) {
+  if (!fullConfig || !fullConfig.mcpTransport) return undefined;
+  // eslint-disable-next-line global-require
+  return require('../lib/mcpClient').helperFor(connectionId, fullConfig);
+}
+
 // Wired by initialize() from electron.js main.
 let getFullConfig = null;
 
@@ -180,7 +191,7 @@ async function loadApiFunction({ apiConnectionId, apiConnectionConfig = {}, code
     return { error: `Failed to load the API function: ${err.message}` };
   }
   if (typeof fn !== 'function') return { error: 'The API code did not resolve to a function' };
-  return { fn };
+  return { fn, mcp: mcpHelperFor(apiConnectionId, fullConfig) };
 }
 
 /** An empty object is no data — e.g. `{}` from an endpoint that does not exist. */
@@ -252,12 +263,12 @@ async function handleExecuteApiFetch({
     // either an array of rows or a single object.
     let rawResult;
     try {
-      rawResult = await fetchFn({ axios: strictAxios(), tools: fetchTools });
+      rawResult = await fetchFn({ axios: strictAxios(), tools: fetchTools, mcp: mcpHelperFor(apiConnectionId, loadedConfig) });
     } catch (err) {
       if (isAuthRejection(err) && loadedConfig && loadedConfig.refreshToken) {
         try {
           const retry = await load({ forceRefresh: true });
-          rawResult = await retry.fn({ axios: strictAxios(), tools: fetchTools });
+          rawResult = await retry.fn({ axios: strictAxios(), tools: fetchTools, mcp: mcpHelperFor(apiConnectionId, retry.fullConfig) });
         } catch (err2) {
           return { success: false, error: `Fetch function threw: ${err2.message}` };
         }
@@ -347,4 +358,5 @@ module.exports = {
   describeApiTable,
   loadApiFunction,
   strictAxios,
+  mcpHelperFor,
 };

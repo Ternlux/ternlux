@@ -72,6 +72,19 @@ const WORKFLOW_READ_TOOLS = [
 
 const CONNECTION_TOOLS = [
   {
+    name: 'list_mcp_tools',
+    description: 'The tools an MCP server connection (dbType "mcp-server") offers: name, description and arguments. '
+      + 'Read-only: it lists tools and calls none. To CALL a tool, use run_javascript and name the connection and the '
+      + 'tool in the request; the generated function calls it with ctx.mcp(connection).callTool(name, args), and the '
+      + 'user approves the code first.',
+    input_schema: {
+      type: 'object',
+      properties: { connection: { type: 'string', description: 'The MCP server connection\'s name or id.' } },
+      required: ['connection'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'list_connections',
     description: 'Every saved connection: id, name, dbType, dbCategory, connectionType, and the tables it owns.',
     input_schema: { type: 'object', properties: {}, additionalProperties: false },

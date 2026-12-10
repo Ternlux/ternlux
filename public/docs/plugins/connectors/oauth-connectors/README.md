@@ -51,6 +51,7 @@ the assistant only sees field names, never values.
 | [Pinterest Ads](pinterest-ads.md) | Ad accounts, campaigns, ad groups, ads and their analytics; boards, pins and organic analytics | No |
 | [Snapchat Ads](snapchat-ads.md) | Ad accounts, campaigns, ad squads, ads and creatives, with daily, hourly and lifetime stats | No |
 | [Amazon Ads](amazon-ads.md) | Sponsored Products, Brands and Display campaigns, ad groups, keywords, targets and v3 reports | No |
+| [REST API (OAuth 2.0)](rest-api-oauth.md) | Any HTTP API that signs in with OAuth 2.0: you give the OAuth URLs and scopes and describe the endpoints | Yes |
 
 ## Adding one
 

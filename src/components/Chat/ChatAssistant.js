@@ -1266,6 +1266,8 @@ const StepBubble = ({ m, activeApprovalMsgId, onApproveCode, onDeclineCode }) =>
             {...(m.approval.kind === 'presentation' ? {
               approveLabel: 'Run analysis',
               note: 'Runs locally and read-only, then builds the dashboard from what it returns. Refresh runs this same code again later. Sending a new message cancels it.',
+            } : m.approval.writes ? {
+              note: 'Runs locally and can change data on the MCP server. Sending a new message cancels it.',
             } : {})}
           />
         )}
@@ -4718,6 +4720,7 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
           code: pa.transformFunction || '',
           explanation: pa.explanation || '',
           inputRecordCount: pa.inputRecordCount || 0,
+          ...(pa.warning ? { warning: pa.warning, writes: !!pa.writes } : {}),
         } : null;
 
         const hasActions = Array.isArray(resp.actions) && resp.actions.length > 0;
