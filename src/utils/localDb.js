@@ -261,6 +261,17 @@ export const connectionsDb = {
 // executionsDb
 // ---------------------------------------------------------------------------
 
+/**
+ * The query for one kind of execution. A JavaScript run outside a workflow is
+ * stored with kind 'javascript' (public/NodeExecution/jsExecution.js); workflow
+ * and single-node runs have no kind at all, so "workflow" is "not javascript".
+ */
+const kindQuery = (kind) => {
+  if (kind === 'javascript') return { kind: 'javascript' };
+  if (kind === 'workflow') return { kind: { $ne: 'javascript' } };
+  return {};
+};
+
 export const executionsDb = {
   /**
    * Insert a new execution record.
@@ -278,14 +289,16 @@ export const executionsDb = {
 
   /**
    * Return paginated executions sorted by startTime descending.
-   * @param {{ page?: number, limit?: number }} options
+   * `kind` narrows them: 'workflow' or 'javascript' (see kindQuery).
+   * @param {{ page?: number, limit?: number, kind?: string }} options
    * @returns {Promise<{ docs: object[], total: number, hasMore: boolean }>}
    */
-  async getAll({ page = 1, limit = 10 } = {}) {
+  async getAll({ page = 1, limit = 10, kind = '' } = {}) {
     const skip = (page - 1) * limit;
+    const query = kindQuery(kind);
     const [docs, total] = await Promise.all([
-      dbFind('executions', {}, { startTime: -1 }, limit, skip),
-      dbCount('executions', {}),
+      dbFind('executions', query, { startTime: -1 }, limit, skip),
+      dbCount('executions', query),
     ]);
     return { docs, total, hasMore: skip + docs.length < total };
   },
@@ -317,7 +330,9 @@ export const executionsDb = {
    * @returns {Promise<object[]>}
    */
   async getRunning() {
-    return dbFind('executions', { status: 'running' }, { startTime: -1 });
+    // A JavaScript run (kind 'javascript') has no workflow to open or stop,
+    // and is over in seconds; the monitor is for workflow runs.
+    return dbFind('executions', { status: 'running', kind: { $ne: 'javascript' } }, { startTime: -1 });
   },
 
   /**
@@ -355,11 +370,12 @@ export const executionsDb = {
    * Compute aggregate stats across all local executions.
    * @returns {Promise<{ totalExecutions: number, completedExecutions: number, failedExecutions: number, successRate: number }>}
    */
-  async getStats() {
+  async getStats({ kind = '' } = {}) {
+    const query = kindQuery(kind);
     const [total, completed, failed] = await Promise.all([
-      dbCount('executions', {}),
-      dbCount('executions', { status: 'completed' }),
-      dbCount('executions', { status: 'failed' }),
+      dbCount('executions', query),
+      dbCount('executions', { ...query, status: 'completed' }),
+      dbCount('executions', { ...query, status: 'failed' }),
     ]);
     return {
       totalExecutions: total,

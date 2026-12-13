@@ -112,6 +112,7 @@ const { createApprovals } = require('../../public/mcp/approvals');
 const cards = [];
 const approvals = createApprovals({ send: (channel, payload) => { cards.push({ channel, payload }); return 1; }, timeoutMs: 300 });
 const ran = [];
+const workflowRuns = [];
 const lookups = [];
 const connections = [
   { id: 'f1', name: 'projects', dbType: 'duckdb', connectionType: 'file', fileType: 'folder', fileInfo: { filePath: dataDir, isFolder: true } },
@@ -127,6 +128,19 @@ mcp._test.setDeps({
   }),
   approvals,
   runCode: async (_helpers, code) => { ran.push(code); return { ran: true, recordCount: 1, rows: [{ ok: 1 }] }; },
+  workflows: {
+    find: async (ref) => (ref === 'Nightly load' || ref === 'wf-1'
+      ? {
+        id: 'wf-1', name: 'Nightly load', description: 'Loads orders', startNodeId: 'start-node',
+        steps: [{ label: 'Manual start', type: 'start' }, { label: 'Orders', type: 'dataSource' }, { label: 'Send to Sheets', type: 'output' }],
+        writes: ['Send to Sheets'],
+      }
+      : null),
+    run: async (workflow, trigger, opts) => {
+      workflowRuns.push({ id: workflow.id, trigger, opts });
+      return { ran: true, workflow: workflow.name, executionId: 'exec-1', status: 'completed' };
+    },
+  },
   lookup: async (name, _helpers, args) => {
     lookups.push(name);
     if (name === 'get_workflow') {
@@ -266,6 +280,57 @@ test('run_javascript: hidden until allowed, and nothing runs without the user\'s
   await assert.rejects(waiting, /declined/);
   assert.ok(!tool('run_javascript'));
   assert.strictEqual(ran.length, 1);
+});
+
+test('run_workflow: only at the top level, and only after the user clicks Run', async () => {
+  setAccess('schema');
+  assert.ok(!tool('run_workflow'));
+  setAccess('data');
+  assert.ok(!tool('run_workflow'), 'not at "Read data"');
+  setAccess('code');
+  const t = tool('run_workflow');
+  assert.ok(t && /APPROVES EVERY RUN/.test(t.description));
+
+  // Unknown workflow: refused before anyone is asked.
+  const before = cards.length;
+  await assert.rejects(t.run({ workflow: 'Nope', reason: 'x' }), /No workflow named/);
+  assert.strictEqual(cards.length, before);
+
+  // The card names the workflow, its steps and what it writes; declined → nothing runs.
+  const declined = t.run({ workflow: 'Nightly load', reason: 'Refresh before the 9am report.' });
+  await new Promise((r) => setImmediate(r));
+  const card = cards.filter((c) => c.channel === 'mcp:approval-request').pop().payload;
+  assert.strictEqual(card.kind, 'workflow');
+  assert.strictEqual(card.code, '');
+  assert.strictEqual(card.workflow.name, 'Nightly load');
+  assert.deepStrictEqual(card.workflow.writes, ['Send to Sheets']);
+  assert.strictEqual(card.workflow.steps.length, 3);
+  assert.strictEqual(card.explanation, 'Refresh before the 9am report.');
+  approvals.respond(card.id, false);
+  await assert.rejects(declined, /declined/);
+  assert.strictEqual(workflowRuns.length, 0);
+
+  // No answer: refused after the timeout.
+  await assert.rejects(t.run({ workflow: 'wf-1', reason: 'x' }), /did not approve/);
+  assert.strictEqual(workflowRuns.length, 0);
+
+  // Approved: it runs, tagged as an MCP trigger, with the wait capped.
+  const approved = t.run({ workflow: 'Nightly load', reason: 'Refresh now', wait_seconds: 9999 });
+  await new Promise((r) => setImmediate(r));
+  approvals.respond(approvals.pending()[0].id, true);
+  assert.strictEqual((await approved).status, 'completed');
+  assert.strictEqual(workflowRuns.length, 1);
+  assert.strictEqual(workflowRuns[0].trigger.type, 'mcp');
+  assert.match(workflowRuns[0].trigger.description, /Refresh now/);
+  assert.strictEqual(workflowRuns[0].opts.waitMs, 600000);
+
+  // Leaving the code level refuses what is waiting and hides the tool.
+  const waiting = t.run({ workflow: 'Nightly load', reason: 'x' });
+  await new Promise((r) => setImmediate(r));
+  mcp._test.setAccess('data');
+  await assert.rejects(waiting, /declined/);
+  assert.ok(!tool('run_workflow'));
+  assert.strictEqual(workflowRuns.length, 1);
 });
 
 test('approvals: no window means no run, and a full queue says so', async () => {

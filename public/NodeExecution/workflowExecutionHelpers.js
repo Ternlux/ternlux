@@ -842,7 +842,15 @@ async function executeTransformerNode(node, nodeMap, edges, helpers) {
         appSqliteDbPath: helpers.appSqliteDbPath,
 
         // Spread any additional skill params last (allows overrides)
-        ...config.skillParams
+        ...config.skillParams,
+
+        // ...except the step's code. skillParams keeps the copy the builder
+        // generated, while the node's own fields are what the user edits (in
+        // the node panel, or the .js/.py file in their editor — lib/
+        // workflowCode.js syncs those fields only). Letting the generated copy
+        // win meant an edited step went on running its original code.
+        ...(config.transformFunction ? { transformFunction: config.transformFunction } : {}),
+        ...(config.pythonCode ? { pythonCode: config.pythonCode } : {}),
       });
 
       if (!skillResult.success) {

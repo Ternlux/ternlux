@@ -1,4 +1,12 @@
 const { app, BrowserWindow, shell, ipcMain, safeStorage, Notification, dialog, Menu } = require('electron');
+
+// Dev builds only: run on another profile folder, e.g. a fresh one to go
+// through first-run setup as a new user without touching the real profile.
+// Must run before anything reads app.getPath('userData'). Packaged builds
+// ignore it.
+if (!app.isPackaged && process.env.TERNLUX_USER_DATA_DIR) {
+  app.setPath('userData', process.env.TERNLUX_USER_DATA_DIR);
+}
 // First, before any module can log a config object carrying a key.
 require('./lib/logRedaction').installConsoleRedaction();
 const path = require('path');
@@ -69,7 +77,7 @@ const localSQLite      = require('./lib/sqlite');
 const localDuckDB      = require('./lib/duckdb');
 const { executeOutput } = require('./NodeExecution/outputExecutionHelpers');
 const { addExecutionLog, executeNode } = require('./NodeExecution/workflowExecutionHelpers');
-const { createExecutionSink, runWithExecutionLog } = require('./NodeExecution/executionLog');
+const { createExecutionSink, runWithExecutionLog, logStep } = require('./NodeExecution/executionLog');
 const {
   runWithCancellation, isCancelledError, ExecutionCancelledError,
   throwIfCancelled, isCancellationRequested,
@@ -515,6 +523,36 @@ function getCredentialsPath() {
  * Load all stored credentials from disk
  * Returns an object mapping connectionId -> { password, host, username, ... }
  */
+/**
+ * Every value saved in a connection's encrypted credentials, for redaction.
+ *
+ * The JavaScript execution log (plugins/skills/javascript-executor/lib/http.js
+ * and NodeExecution/jsExecution.js) replaces each of these wherever it appears,
+ * whichever connection it belongs to and however the code came by it. A saved
+ * parameter list ([{ key, value }]) contributes its values, not its key names.
+ * Values shorter than MIN_REDACT_CHARS are left out: replacing every "1" or
+ * "us" in a log would make it unreadable, and no credential is that short.
+ */
+const MIN_REDACT_CHARS = 4;
+function savedCredentialValues() {
+  const out = new Set();
+  const add = (v) => {
+    const s = String(v).trim();
+    if (s.length >= MIN_REDACT_CHARS) out.add(s);
+  };
+  const walk = (v, depth) => {
+    if (v == null || depth > 8) return;
+    if (typeof v === 'string' || typeof v === 'number') { add(v); return; }
+    if (Array.isArray(v)) { v.forEach((x) => walk(x, depth + 1)); return; }
+    if (typeof v === 'object') {
+      if ('key' in v && 'value' in v) { walk(v.value, depth + 1); return; }
+      Object.values(v).forEach((x) => walk(x, depth + 1));
+    }
+  };
+  try { walk(loadAllCredentials(), 0); } catch (_) { /* nothing to redact is better than no run */ }
+  return [...out];
+}
+
 function loadAllCredentials() {
   try {
     const credsPath = getCredentialsPath();
@@ -685,6 +723,23 @@ function decodeDotKeys(value) {
   return value;
 }
 
+// `{ $each: [...], $slice: n }` under $push / $addToSet is a modifier, not a
+// value. Escaping its `$each` key like any other made NeDB push the whole
+// object as ONE item — every batch the execution log sink wrote
+// (NodeExecution/executionLog.js) landed as a single {"$each": [...]} entry.
+// Keep the modifier keys; encode the items being pushed.
+const ARRAY_MODIFIERS = new Set(['$each', '$slice', '$position', '$sort']);
+function isArrayModifier(val) {
+  return !!val && typeof val === 'object' && !Array.isArray(val)
+    && Array.isArray(val.$each)
+    && Object.keys(val).every((k) => ARRAY_MODIFIERS.has(k));
+}
+function encodeArrayModifier(val) {
+  const out = {};
+  for (const [k, v] of Object.entries(val)) out[k] = k === '$each' ? v.map(encodeDotKeys) : v;
+  return out;
+}
+
 // Encode a document update so stored keys never contain a ".".
 //  • Full-document replacement → encode the whole document's keys.
 //  • Modifier update ($set/$push/…) → encode the VALUES under each operator
@@ -701,7 +756,9 @@ function encodeUpdate(update) {
     if (op.startsWith('$') && fields && typeof fields === 'object' && !Array.isArray(fields)) {
       const encodedFields = {};
       for (const [fieldPath, val] of Object.entries(fields)) {
-        encodedFields[fieldPath] = encodeDotKeys(val);   // encode the value, keep the field path
+        encodedFields[fieldPath] = (op === '$push' || op === '$addToSet') && isArrayModifier(val)
+          ? encodeArrayModifier(val)
+          : encodeDotKeys(val);   // encode the value, keep the field path
       }
       out[op] = encodedFields;
     } else {
@@ -2370,7 +2427,7 @@ registerDashboards({
   signer: { sign: (c) => dashboardSigner().sign(c), verify: (c, s) => dashboardSigner().verify(c, s) },
   refreshPresentation: async (presentation) => {
     const helpers = await buildSkillHelpers();
-    const next = await chatAssistant.refreshPresentation({ presentation, helpers });
+    const next = await chatAssistant.refreshPresentation({ presentation, helpers, getDb });
     return next;
   },
 });
@@ -2380,7 +2437,10 @@ const mcpServer = require('./mcp').registerMcp({
   buildHelpers: () => buildSkillHelpers(),
   readOnlyQuery: (helpers, args) => chatAssistant.runReadOnlyQuery(helpers, args),
   lookup: (name, helpers, args) => chatAssistant.runLookup(name, { helpers, getDb }, args),
-  runCode: (helpers, code) => chatAssistant.runMcpCode(helpers, code),
+  runCode: (helpers, code, info) => chatAssistant.runMcpCode(helpers, code, { getDb, title: info && info.title }),
+  // run_workflow (public/mcp/index.js). Only reached after the user clicked Run
+  // on the approval card; the run itself is the scheduled-trigger path.
+  workflows: { find: findWorkflowForMcp, run: runWorkflowForMcp },
   // Approval cards for an outside app's code. Returns how many windows it reached:
   // with none open there is nobody to ask, and the run is refused.
   send: (channel, payload) => {
@@ -2399,7 +2459,10 @@ const mcpServer = require('./mcp').registerMcp({
     if (win) win.flashFrame(true);
     if (process.platform === 'darwin' && app.dock) app.dock.bounce('critical');
     if (Notification.isSupported()) {
-      const note = new Notification({ title: 'Ternlux: approve code?', body: `${who} wants to run code. Open Ternlux to review it.` });
+      const isWorkflow = req.kind === 'workflow' && req.workflow;
+      const note = new Notification(isWorkflow
+        ? { title: 'Ternlux: approve workflow run?', body: `${who} wants to run "${req.workflow.name}". Open Ternlux to review it.` }
+        : { title: 'Ternlux: approve code?', body: `${who} wants to run code. Open Ternlux to review it.` });
       note.on('click', () => { if (win) { win.show(); win.focus(); } });
       note.show();
     }
@@ -3050,7 +3113,7 @@ ipcMain.handle('chat:run-approved-javascript', async (_event, { runToken, provid
   try {
     if (!runToken) return { success: false, message: 'runToken is required' };
     const helpers = await buildSkillHelpers();
-    const result = await chatAssistant.runApprovedJavascript({ runToken, helpers, provider });
+    const result = await chatAssistant.runApprovedJavascript({ runToken, helpers, provider, getDb });
     // A dashboard's analysis is signed here, so Refresh can later re-run exactly
     // the code this click approved and nothing else (public/dashboards/store.js).
     if (result && result.__presentation) signPresentation(result.__presentation, dashboardSigner());
@@ -3998,6 +4061,13 @@ async function buildSkillHelpers(defaultDbPath = null) {
     getColumns,
     vectorize,
     axios,
+    // Writes one line to the execution the code is running under (a workflow
+    // node, or a JavaScript run of its own — NodeExecution/jsExecution.js).
+    // A no-op when there is none. The sandbox uses it to trace the HTTP
+    // requests and MCP tool calls generated code makes.
+    logStep,
+    // Every saved connection credential value, so the log can leave them out.
+    savedCredentialValues,
     // Full vector-lib modules — exposed so skills like vector-db-executor can
     // use every export (estimateOpenAICost, listTables, ...) without having
     // to require across plugin directories.
@@ -5253,6 +5323,83 @@ async function reconcileOrphanedExecutions() {
 
 // Track active workflow executions to prevent concurrent runs
 const activeWorkflowExecutions = new Map();
+
+/**
+ * A saved workflow by exact name or id, summarised for the MCP approval card:
+ * its steps in order and which of them write somewhere (Output steps).
+ */
+async function findWorkflowForMcp(ref) {
+  const want = String(ref || '').trim();
+  if (!want) return null;
+  const all = await getDb('workflows').findAsync({});
+  const wf = all.find((w) => w.id === want || w._id === want)
+    || all.find((w) => (w.name || '') === want)
+    || all.find((w) => (w.name || '').toLowerCase() === want.toLowerCase());
+  if (!wf) return null;
+  const nodes = Array.isArray(wf.nodes) ? wf.nodes : [];
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const order = Array.isArray(wf.executionSteps) && wf.executionSteps.length
+    ? [...wf.executionSteps].sort((a, b) => a.order - b.order).map((st) => byId.get(st.nodeId)).filter(Boolean)
+    : nodes;
+  const label = (n) => (n.data && (n.data.label || (n.data.config && n.data.config.node_name))) || n.type || n.id;
+  const start = nodes.find((n) => n.type === 'start') || null;
+  return {
+    id: wf.id || wf._id,
+    name: wf.name || 'Untitled workflow',
+    description: wf.description || '',
+    startNodeId: start ? start.id : null,
+    steps: order.map((n) => ({ label: String(label(n)).slice(0, 120), type: n.type })),
+    writes: order.filter((n) => n.type === 'output').map((n) => String(label(n)).slice(0, 120)),
+  };
+}
+
+/**
+ * Run an approved workflow for an MCP client and wait for it, up to waitMs.
+ * The run is tagged with a request id so its execution can be found while it
+ * is still going (executeWorkflowFromTrigger only returns at the end).
+ */
+async function runWorkflowForMcp(workflow, triggerInfo, { waitMs = 120000 } = {}) {
+  const requestId = `mcp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const executionsDb = getDb('executions');
+  const done = executeWorkflowFromTrigger(workflow.id, workflow.startNodeId, { ...triggerInfo, requestId })
+    .catch((err) => ({ success: false, message: err.message }));
+
+  const findRecord = () => executionsDb.findOneAsync({ 'trigger.requestId': requestId });
+  const timedOut = Symbol('timeout');
+  const outcome = await Promise.race([
+    done,
+    new Promise((r) => setTimeout(() => r(timedOut), Math.max(0, waitMs))),
+  ]);
+
+  // A run that started late in the wait may not have written its record yet.
+  let record = await findRecord();
+  for (let i = 0; !record && outcome === timedOut && i < 20; i += 1) {
+    await new Promise((r) => setTimeout(r, 100));
+    record = await findRecord();
+  }
+
+  if (!record) {
+    // Never started: another run of this workflow was going, or it failed to load.
+    const why = outcome && outcome !== timedOut ? outcome.message : 'it did not start';
+    return { ran: false, workflow: workflow.name, status: outcome && outcome.skipped ? 'skipped' : 'failed', message: why };
+  }
+  const nodes = (record.nodeExecutions || []).map((n) => ({
+    step: n.nodeName, status: n.status, records: n.metrics ? n.metrics.recordsProcessed : null,
+    ...(n.error ? { error: String(n.error.message || n.error).slice(0, 300) } : {}),
+  }));
+  return {
+    ran: true,
+    workflow: workflow.name,
+    executionId: record.executionId,
+    status: outcome === timedOut ? 'running' : record.status,
+    ...(outcome === timedOut ? { note: 'Still running in Ternlux. Check it later with get_execution.' } : {}),
+    durationMs: record.duration,
+    recordsProcessed: record.results ? record.results.totalRecordsProcessed : null,
+    summary: record.results ? record.results.summary : '',
+    ...(record.error ? { error: String(record.error.message || record.error).slice(0, 500) } : {}),
+    steps: nodes,
+  };
+}
 
 /**
  * Execute a workflow from a trigger (CRON or file watcher)

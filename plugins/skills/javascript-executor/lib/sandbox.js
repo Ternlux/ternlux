@@ -10,6 +10,8 @@
  * `ctx` exposes single-call async helpers so the AI's code stays small.
  */
 
+const { createLoggedHttp, makeRedactor } = require('./http');
+
 /**
  * Build the `ctx` helper object for the generated transform function.
  * @param {Object} helpers - The helpers bundle injected by skills:execute.
@@ -19,6 +21,22 @@
  */
 function buildContext(helpers, secrets = null) {
   if (!helpers) throw new Error('helpers bundle is required');
+  // Always collect: the logged HTTP client reads this set to keep credential
+  // values out of the request log, even when the caller does not scrub output.
+  if (!secrets) secrets = new Set();
+  const logStep = typeof helpers.logStep === 'function' ? helpers.logStep : null;
+  const trace = (level, message, detail) => {
+    if (!logStep) return;
+    try { logStep(level, message, detail); } catch (_) { /* a log line never fails the run */ }
+  };
+  // Every value saved in any connection's credentials. The log (requests, MCP
+  // arguments, ctx.log lines) leaves these out wherever they appear, along with
+  // whatever ctx.apiCredentials hands out while the code runs.
+  let saved = [];
+  try {
+    if (typeof helpers.savedCredentialValues === 'function') saved = helpers.savedCredentialValues() || [];
+  } catch (_) { saved = []; }
+  const { redactValue, redactString } = makeRedactor(secrets, saved);
 
   return {
     connections: (helpers.connections || []).map((c) => ({
@@ -98,19 +116,48 @@ function buildContext(helpers, secrets = null) {
     mcp: (connection) => {
       if (typeof helpers.mcpFor !== 'function') throw new Error('ctx.mcp is unavailable here');
       const session = () => helpers.mcpFor(connection);
+      const label = String(connection == null ? '' : connection);
       return {
         listTools: async () => (await session()).listTools(),
-        callTool: async (name, args = {}) => (await session()).callTool(name, args),
+        callTool: async (name, args = {}) => {
+          const started = Date.now();
+          const detail = () => ({
+            kind: 'mcp',
+            connector: label,
+            tool: String(name),
+            params: safeJson(redactValue(args)),
+            durationMs: Date.now() - started,
+          });
+          try {
+            const value = await (await session()).callTool(name, args);
+            trace('info', `MCP ${label} · ${name}`, detail());
+            return value;
+          } catch (err) {
+            trace('error', `MCP ${label} · ${name} failed`, { ...detail(), error: redactString(String((err && err.message) || err)).slice(0, 500) });
+            throw err;
+          }
+        },
       };
     },
 
     // Misc.
-    axios: helpers.axios,
+    // The only HTTP client generated code has (lib/compile.js refuses
+    // require/fetch). Every request is written to the execution log, with
+    // credential values left out (lib/http.js).
+    axios: createLoggedHttp(helpers.axios, { secrets, saved, logStep }),
     // gunzip / parseCsv / parseJsonLines / sleep, for report APIs that hand
     // back a compressed file to download (see public/lib/fetchTools.js).
     tools: helpers.fetchTools || null,
-    log: (...args) => console.log('[js-skill]', ...args)
+    log: (...args) => {
+      console.log('[js-skill]', ...args);
+      const text = args.map((a) => (typeof a === 'string' ? a : safeJson(redactValue(a)))).join(' ');
+      trace('info', redactString(text).slice(0, 2000), { kind: 'log' });
+    }
   };
+}
+
+function safeJson(value) {
+  try { const s = JSON.stringify(value); return s && s.length > 1500 ? `${s.slice(0, 1500)}…` : s; } catch (_) { return null; }
 }
 
 const REDACTED = '[redacted credential]';

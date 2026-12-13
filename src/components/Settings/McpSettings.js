@@ -38,14 +38,15 @@ const LEVELS = [
   },
   {
     value: 'code',
-    label: 'Read data and execute code',
+    label: 'Read data, execute code and run workflows',
     can: [
       'Everything in "Read data"',
       'Write JavaScript that Ternlux runs — combining connections or calling your saved APIs',
-      'You see the code and it runs only when you click Run, every time',
+      'Ask to run one of your saved workflows, as saved',
+      'You see the code or the workflow, and it runs only when you click Run, every time',
     ],
-    cannot: ['Change data through its queries — those are still read-only'],
-    note: 'The code itself runs inside Ternlux and can use the API keys saved on your connections, so read it before you click Run.',
+    cannot: ['Change data through its queries — those are still read-only', 'Create or edit workflows'],
+    note: 'The code runs inside Ternlux and can use the API keys saved on your connections, and a workflow\'s Output steps write wherever you set them up. Read the card before you click Run.',
   },
 ];
 

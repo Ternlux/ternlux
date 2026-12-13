@@ -13,16 +13,16 @@
  *            names, dates and column names — no rows)
  *   data     + run_query with read-only SQL on any connection, and
  *            search_files (rows inside local files)
- *   code     + run_javascript, the client's own JavaScript
+ *   code     + run_javascript, the client's own JavaScript, and
+ *            run_workflow, a run of one of the user's saved workflows
  *
- * Nothing here writes. run_query goes through the chat's read-only guard
- * (`readOnlyQuery`), so a statement that changes data is refused whatever the
- * access level.
+ * run_query goes through the chat's read-only guard (`readOnlyQuery`), so a
+ * statement that changes data is refused whatever the access level.
  *
- * At `code`, every run_javascript call waits for the user to read the code
- * and click Run in Ternlux (./approvals.js). The code's
- * ctx.runQuery is read-only, but the code itself runs in the app, so the
- * approval is the real gate.
+ * At `code`, every run_javascript and run_workflow call waits for the user to
+ * click Run in Ternlux (./approvals.js). The code's ctx.runQuery is read-only,
+ * but the code itself runs in the app, and a workflow does whatever its steps
+ * do — outputs included — so the approval is the real gate.
  */
 
 const fs = require('fs');
@@ -39,7 +39,7 @@ const ACCESS_LEVELS = ['schema', 'data', 'code'];
 const DEFAULT_ACCESS = 'schema';
 
 let running = null; // { server, port }
-let deps = null; // { buildHelpers, readOnlyQuery, lookup, runCode, approvals, getUserDataDir, version }
+let deps = null; // { buildHelpers, readOnlyQuery, lookup, runCode, workflows, approvals, getUserDataDir, version }
 let lastClient = ''; // the name the last connecting app gave, for the approval card
 
 const settingsPath = () => path.join(deps.getUserDataDir(), SETTINGS_FILE);
@@ -348,7 +348,7 @@ function lookupTools(helpers) {
 /** The tools the current access level allows. */
 function toolsNow() {
   const access = readSettings().access;
-  return [...allTools(), codeTool()].filter((tool) => allows(tool.level, access));
+  return [...allTools(), codeTool(), workflowTool()].filter((tool) => allows(tool.level, access));
 }
 
 const CODE_DESCRIPTION = [
@@ -375,7 +375,7 @@ const CODE_DESCRIPTION = [
   '  values are scrubbed from the result anyway.',
   '    const { baseUrl, params } = await ctx.apiCredentials(\'fixer trading API\');',
   '    const res = await ctx.axios.get(baseUrl + \'api/latest\', { params: { access_key: params[\'api key\'] } });',
-  '- ctx.axios: the axios module for HTTP. Leave gaps between calls; don\'t loop over an API.',
+  '- ctx.axios: axios, the only way to make HTTP requests (require, import, fetch and process are refused). Every request is logged in Ternlux. Leave gaps between calls; don\'t loop over an API.',
   '- ctx.askAi(prompt, opts?) / ctx.vectorize(texts): use the user\'s own AI provider — they fail if none is set',
   '  up in Ternlux, and they cost the user money; avoid them unless asked.',
   '- ctx.log(...args)',
@@ -412,7 +412,80 @@ function codeTool() {
       if (verdict === 'unavailable') throw new Error('Ternlux has no open window to ask the user in, so the code did not run. Ask them to open Ternlux.');
       if (verdict === 'busy') throw new Error('Several runs are already waiting for the user\'s approval. Wait for those first.');
       if (verdict !== 'approved') throw new Error('The code was not approved, so it did not run.');
-      return deps.runCode(await helpers(), code);
+      const title = `${lastClient || 'MCP client'}: ${String(args.explanation || '').trim()}`;
+      return deps.runCode(await helpers(), code, { title });
+    },
+  };
+}
+
+const WORKFLOW_DESCRIPTION = [
+  'Run one of the user\'s saved workflows in Ternlux, exactly as saved — the same as pressing Execute.',
+  '',
+  'THE USER APPROVES EVERY RUN: Ternlux shows them the workflow, its steps and your `reason`, and it runs only if',
+  'they click Run (they have 5 minutes). Write `reason` as one plain sentence on why you want it run now. If they',
+  'decline, don\'t ask again for the same run — ask what they want instead.',
+  '',
+  'A workflow can write data: its Output steps send rows wherever the user set them up. Find the workflow with',
+  'list_workflows (and get_workflow to see its steps) first. `workflow` is its exact name or id.',
+  '',
+  'Waits for the run to finish, up to `wait_seconds` (default 120, max 600). A run still going after that keeps',
+  'running in Ternlux; the result says so, with its execution id for get_execution.',
+].join('\n');
+
+const DEFAULT_WAIT_S = 120;
+const MAX_WAIT_S = 600;
+
+/** run_workflow — only at the "code" level, and every run is approved by the user. */
+function workflowTool() {
+  return {
+    level: 'code',
+    name: 'run_workflow',
+    description: WORKFLOW_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workflow: { type: 'string', description: 'The workflow\'s exact name or id, from list_workflows.' },
+        reason: { type: 'string', description: 'Why it should run now, in one plain sentence, for the user approving it.' },
+        wait_seconds: { type: 'number', description: `How long to wait for the run to finish. Default ${DEFAULT_WAIT_S}, max ${MAX_WAIT_S}; 0 returns as soon as it starts.` },
+      },
+      required: ['workflow', 'reason'],
+      additionalProperties: false,
+    },
+    run: async (args) => {
+      if (!allows('code')) {
+        throw new Error('Running workflows is not allowed at this access level. The user can allow it in Ternlux \u2192 Settings \u2192 MCP server.');
+      }
+      if (!deps.workflows) throw new Error('Running workflows is not available in this version of Ternlux.');
+      const ref = String(args.workflow || '').trim();
+      if (!ref) throw new Error('workflow is required: its exact name or id, from list_workflows.');
+      const workflow = await deps.workflows.find(ref);
+      if (!workflow) throw new Error(`No workflow named or with id "${ref}". Use list_workflows to see them.`);
+      if (!workflow.startNodeId) throw new Error(`"${workflow.name}" has no start step, so it cannot be run.`);
+
+      const reason = String(args.reason || '').trim();
+      const verdict = await deps.approvals.request({
+        kind: 'workflow',
+        explanation: reason,
+        client: lastClient,
+        workflow: {
+          id: workflow.id, name: workflow.name, description: workflow.description || '',
+          steps: workflow.steps, writes: workflow.writes,
+        },
+      });
+      if (verdict === 'declined') throw new Error('The user declined to run this workflow. Ask them what they want instead of asking again.');
+      if (verdict === 'timeout') throw new Error('The user did not approve the run within 5 minutes, so the workflow did not run.');
+      if (verdict === 'unavailable') throw new Error('Ternlux has no open window to ask the user in, so the workflow did not run. Ask them to open Ternlux.');
+      if (verdict === 'busy') throw new Error('Several runs are already waiting for the user\'s approval. Wait for those first.');
+      if (verdict !== 'approved') throw new Error('The run was not approved, so the workflow did not run.');
+
+      let wait = Number(args.wait_seconds);
+      if (!Number.isFinite(wait) || wait < 0) wait = DEFAULT_WAIT_S;
+      wait = Math.min(wait, MAX_WAIT_S);
+      return deps.workflows.run(workflow, {
+        type: 'mcp',
+        description: `${lastClient || 'MCP client'}: ${reason || 'no reason given'}`.slice(0, 300),
+        client: lastClient || null,
+      }, { waitMs: wait * 1000 });
     },
   };
 }
@@ -491,15 +564,17 @@ function rotateToken() {
  * @param {function} options.buildHelpers    () => the main-process helper bundle
  * @param {function} options.readOnlyQuery   (helpers, { connection, query, limit }) => rows; must refuse writes
  * @param {function} options.lookup          (name, helpers, args) => one of the chat's read-only lookups
- * @param {function} options.runCode         (helpers, code) => result of running approved client code
+ * @param {function} options.runCode         (helpers, code, { title }) => result of running approved client code
+ * @param {object}   [options.workflows]     { find(ref) => workflow summary | null,
+ *                                             run(workflow, triggerInfo, { waitMs }) => run result } — for run_workflow
  * @param {function} options.send            (channel, payload) => windows reached, for approval cards
  * @param {function} [options.alert]         (request) => void, to get the user's attention
  * @param {function} options.getUserDataDir
  * @param {string}   options.version
  */
-function registerMcp({ ipcMain, buildHelpers, readOnlyQuery, lookup, runCode, send, alert, getUserDataDir, version }) {
+function registerMcp({ ipcMain, buildHelpers, readOnlyQuery, lookup, runCode, workflows = null, send, alert, getUserDataDir, version }) {
   const approvals = createApprovals({ send, alert });
-  deps = { buildHelpers, readOnlyQuery, lookup, runCode, approvals, getUserDataDir, version };
+  deps = { buildHelpers, readOnlyQuery, lookup, runCode, workflows, approvals, getUserDataDir, version };
   // Settle the token once, so the one shown to the user is the one that is checked.
   if (!fs.existsSync(settingsPath())) writeSettings(readSettings());
   ipcMain.handle('mcp:status', async () => status());
@@ -521,5 +596,5 @@ function registerMcp({ ipcMain, buildHelpers, readOnlyQuery, lookup, runCode, se
 module.exports = {
   registerMcp,
   ACCESS_LEVELS,
-  _test: { allTools, toolsNow, readSettings, setAccess, setDeps: (d) => { deps = d; } },
+  _test: { allTools, toolsNow, readSettings, setAccess, workflowTool, setDeps: (d) => { deps = d; } },
 };

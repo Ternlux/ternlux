@@ -3,7 +3,8 @@ import { C, SANS, MONO } from '../Workflows/_designShared';
 
 /**
  * "Approve before this runs" — shown when an AI app connected over MCP asks
- * Ternlux to run its own JavaScript (public/mcp/approvals.js). Styled like the
+ * Ternlux to run its own JavaScript, or to run one of the user's saved
+ * workflows (public/mcp/approvals.js, kind 'code' | 'workflow'). Styled like the
  * chat's code approval (ApprovalPanel in Chat/ChatAssistant.js): a small card,
  * the explanation first, the code behind a "Show code" toggle.
  *
@@ -52,14 +53,18 @@ const McpCodeApproval = () => {
 
   if (!current) return null;
   const who = current.client || 'An AI app';
-  const code = current.code || '';
+  const isWorkflow = current.kind === 'workflow' && current.workflow;
+  const wf = isWorkflow ? current.workflow : null;
+  const steps = (wf && wf.steps) || [];
+  const writes = (wf && wf.writes) || [];
+  const code = isWorkflow ? '' : (current.code || '');
   const lines = code ? code.split('\n').length : 0;
   const more = queue.length - 1;
 
   return (
     <div
       role="dialog"
-      aria-label={`${who} wants to run code`}
+      aria-label={isWorkflow ? `${who} wants to run the workflow ${wf.name}` : `${who} wants to run code`}
       style={{
         position: 'fixed', left: 16, bottom: 16, zIndex: 2000, width: 380, maxWidth: 'calc(100vw - 32px)',
         padding: '9px 10px', borderRadius: 6, background: '#fffbeb', border: '1px solid #fcd34d',
@@ -72,13 +77,61 @@ const McpCodeApproval = () => {
         display: 'flex', justifyContent: 'space-between', gap: 8,
       }}
       >
-        <span>{who} · approve before this runs</span>
+        <span>{who} · {isWorkflow ? 'approve this workflow run' : 'approve before this runs'}</span>
         {more > 0 && <span>+{more} waiting</span>}
       </div>
 
+      {isWorkflow && (
+        <div style={{ color: C.text, fontSize: 12.5, fontWeight: 700, marginBottom: 3 }}>
+          Run workflow “{wf.name}”
+        </div>
+      )}
       <div style={{ color: C.text, fontSize: 12, lineHeight: 1.5 }}>
-        {current.explanation || 'No explanation given — read the code before running it.'}
+        {current.explanation || (isWorkflow
+          ? 'No reason given.'
+          : 'No explanation given — read the code before running it.')}
       </div>
+
+      {isWorkflow && (
+        <>
+          <button
+            type="button"
+            onClick={() => setShowCode((v) => !v)}
+            style={{
+              marginTop: 5, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
+              color: C.muted, fontFamily: MONO, fontSize: 9.5, letterSpacing: '0.06em',
+              textTransform: 'uppercase', display: 'flex', alignItems: 'center', gap: 4,
+            }}
+          >
+            <span style={{ display: 'inline-block', transform: showCode ? 'rotate(90deg)' : 'none', transition: 'transform 0.12s' }}>›</span>
+            {showCode ? 'Hide steps' : `Show steps · ${steps.length}`}
+          </button>
+          {showCode && (
+            <ol style={{
+              margin: '5px 0 0', padding: '6px 7px 6px 24px', borderRadius: 3, background: '#fff',
+              border: `1px solid ${C.border}`, fontSize: 11, lineHeight: 1.6, color: C.text,
+              maxHeight: 200, overflow: 'auto',
+            }}
+            >
+              {steps.map((st, i) => (
+                <li key={i}>
+                  {st.label}
+                  <span style={{ color: C.dim, fontFamily: MONO, fontSize: 9.5 }}> · {st.type}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+          <div style={{
+            marginTop: 6, fontSize: 11, lineHeight: 1.45,
+            color: writes.length ? '#b45309' : C.muted,
+          }}
+          >
+            {writes.length
+              ? `Writes data: ${writes.join(', ')}.`
+              : 'No output steps: it reads and stores results in Ternlux only.'}
+          </div>
+        </>
+      )}
 
       {code && (
         <>
@@ -117,7 +170,7 @@ const McpCodeApproval = () => {
             cursor: busy ? 'default' : 'pointer', fontSize: 11, fontWeight: 600, fontFamily: SANS, opacity: busy ? 0.6 : 1,
           }}
         >
-          Run this code
+          {isWorkflow ? 'Run workflow' : 'Run this code'}
         </button>
         <button
           type="button"
@@ -132,7 +185,9 @@ const McpCodeApproval = () => {
         </button>
       </div>
       <div style={{ marginTop: 5, fontSize: 9.5, color: C.dim, lineHeight: 1.45 }}>
-        Runs on this computer. Its queries are read-only, but the code can use your saved API keys.
+        {isWorkflow
+          ? 'Runs the saved workflow on this computer, exactly as if you pressed Execute.'
+          : 'Runs on this computer. Its queries are read-only, but the code can use your saved API keys.'}
         {' '}Refused in {clock(secondsLeft(current.expiresAt))}.
       </div>
     </div>

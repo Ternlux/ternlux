@@ -27,6 +27,7 @@ const path = require('path');
 const { app } = require('electron');
 
 const { buildContext, scrubSecrets } = require('./lib/sandbox');
+const { compileTransform } = require('./lib/compile');
 
 module.exports = {
   type: 'skill',
@@ -246,13 +247,9 @@ When this skill fits, return:
       // 2. Compile and run the AI-generated function.
       let fn;
       try {
-        // eslint-disable-next-line no-eval
-        fn = eval(`(${transformFunction})`);
+        fn = compileTransform(transformFunction);
       } catch (err) {
-        return { success: false, message: `Failed to compile transform function: ${err.message}` };
-      }
-      if (typeof fn !== 'function') {
-        return { success: false, message: 'Compiled transform is not a function' };
+        return { success: false, message: err.message };
       }
 
       // `secrets` collects any credential ctx.apiCredentials resolved, so it
@@ -631,7 +628,10 @@ const CTX_HELPERS_SECTION = `# ctx helpers (all simple, single-call)
     Returns the model's text response.
 - await ctx.vectorize(['text', ...])   (always the user's Default Embedding Model from Settings)
     Returns an array of vectors aligned with the input texts.
-- ctx.axios                                     -> axios module for arbitrary HTTP
+- ctx.axios                                     -> axios, the ONLY way to make an HTTP request
+    require(), import, fetch(), process and globalThis are unavailable and are
+    refused at compile time. Every ctx.axios request is logged (credential
+    values left out), so keep requests few and purposeful.
 - await ctx.apiCredentials(connection)
     Credentials for a saved API connection: { baseUrl, params }.
     \`params\` is an object keyed by the EXACT key names the user saved on that
@@ -1157,14 +1157,7 @@ async function runTransformFunction({ transformFunction, records = [], helpers }
   if (!helpers) throw new Error('helpers bundle is required');
   if (!transformFunction) throw new Error('transformFunction is required');
 
-  let fn;
-  try {
-    // eslint-disable-next-line no-eval
-    fn = eval(`(${transformFunction})`);
-  } catch (err) {
-    throw new Error(`Failed to compile transform function: ${err.message}`);
-  }
-  if (typeof fn !== 'function') throw new Error('Compiled transform is not a function');
+  const fn = compileTransform(transformFunction);
 
   const secrets = new Set();
   const ctx = buildContext(helpers, secrets);

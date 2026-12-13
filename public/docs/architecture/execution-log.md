@@ -98,3 +98,34 @@ Triggered runs send desktop notifications when the run starts, when it
 completes, when it fails, and when it is stopped. Manual runs do not —
 you are already watching them, and the execution monitor shows their
 progress live.
+
+## JavaScript runs
+
+JavaScript that runs outside a workflow gets an execution of its own, shown
+in the Executions tab with a **JS** tag. That covers code you approve in the
+chat assistant, code an MCP client sends (also approved by you), and the
+analysis a dashboard re-runs on Refresh. Use the **Type** filter to show
+only workflows or only JavaScript runs, and the trigger filter to narrow
+JavaScript runs to Assistant, MCP client or Dashboard.
+
+A JavaScript run's details show the code that ran and every request it made:
+
+- **HTTP requests.** Generated code has one way to the network, `ctx.axios`.
+  `require`, `import`, `fetch`, `process` and the global object are refused
+  before the code runs. Each request is logged with its method, URL, query
+  parameters, body, the names of the headers it sent, the status and how
+  long it took.
+- **MCP tool calls**, with the tool name and its arguments.
+- **`ctx.log` lines.**
+
+Saved connection values never appear in the log. Every value stored in
+any connection's encrypted credentials, whichever connection it belongs to
+and however the code got it, is replaced with `[redacted]` wherever it shows
+up: in the URL, a parameter, the body, an error, a `ctx.log` line, MCP tool
+arguments, and the stored code itself. URL-encoded copies are caught too.
+Matching is on the value, never on what a field is called. Values shorter
+than four characters are left alone, since redacting every "1" or "us" would
+make the log unreadable. Header values are never logged, only their names.
+
+JavaScript that runs as a workflow step doesn't get a second execution.
+Its requests are logged under that step in the workflow's run.

@@ -31,6 +31,12 @@ const fs = require('fs');
 const path = require('path');
 const workflowBuilder = require('./workflowBuilder');
 const { toolsForTurn } = require('./toolSchemas');
+const { withJsExecution } = require('../NodeExecution/jsExecution');
+// Every saved connection credential value, for redacting a JavaScript run's
+// execution record (electron.js savedCredentialValues).
+const savedValues = (helpers) => {
+  try { return typeof helpers?.savedCredentialValues === 'function' ? helpers.savedCredentialValues() : []; } catch (_) { return []; }
+};
 // find_files / search_files over the user's folder and file connections.
 const fileTools = require('./fileTools');
 // run_query on Google Sheets, through a local copy kept in app data.
@@ -555,8 +561,11 @@ function summarizeExecution(e) {
     workflowName: e.workflowName || null,
     status: e.status || null,
     trigger: e.trigger?.type || null,
-    startedAt: e.startedAt || e.createdAt || null,
-    durationMs: e.durationMs ?? null,
+    // A JavaScript run outside a workflow (NodeExecution/jsExecution.js).
+    ...(e.kind === 'javascript' ? { kind: 'javascript' } : {}),
+    // Records store startTime / duration; startedAt / durationMs are older names.
+    startedAt: e.startTime || e.startedAt || e.createdAt || null,
+    durationMs: e.duration ?? e.durationMs ?? null,
   };
 }
 
@@ -767,7 +776,7 @@ const SHARED_TOOLS = {
     const db = getDb('executions');
     const limit = Math.min(Number(args.limit) || 20, 50);
     let cursor = db.findAsync(args.workflowId ? { workflowId: args.workflowId } : {})
-      .sort({ startedAt: -1, createdAt: -1 });
+      .sort({ startTime: -1 });
     cursor = cursor.limit(limit);
     const rows = await cursor;
     return rows.map(summarizeExecution);
@@ -970,7 +979,7 @@ function stashPendingRun(entry) {
  * Single-use: the token is consumed whether or not the run succeeds, so an
  * approval can't be replayed.
  */
-async function runApprovedJavascript({ runToken, helpers, provider }) {
+async function runApprovedJavascript({ runToken, helpers, provider, getDb = null }) {
   const entry = pendingJsRuns.get(runToken);
   if (!entry) {
     throw new Error('That code is no longer pending approval — ask again to regenerate it.');
@@ -983,11 +992,17 @@ async function runApprovedJavascript({ runToken, helpers, provider }) {
   }
 
   // Read-only helpers: approved or not, generated code reads but never writes.
-  const output = await skill.runTransformFunction({
+  const output = await withJsExecution({
+    getDb,
+    source: 'chat',
+    title: entry.title || entry.explanation,
+    code: entry.transformFunction,
+    secretValues: savedValues(helpers),
+  }, () => skill.runTransformFunction({
     transformFunction: entry.transformFunction,
     records: entry.records || [],
     helpers: readOnlyHelpers(helpers, provider),
-  });
+  }));
 
   // A build_dashboard analysis: the rows are datasets, and the run carries on
   // into the writer. The model gets the outline; the full presentation rides
@@ -1210,6 +1225,7 @@ async function runJavascriptTool({ helpers, provider }, args) {
   const runToken = stashPendingRun({
     transformFunction: parsed.transformFunction,
     explanation: parsed.explanation || '',
+    title: request,
     records,
   });
 
@@ -1369,6 +1385,7 @@ async function buildPresentationTool({ helpers, rawHistory, message }, args) {
   const runToken = stashPendingRun({
     transformFunction: parsed.transformFunction,
     explanation,
+    title: `Dashboard: ${request}`,
     records: [],
     presentation: { request, answers, conversation },
   });
@@ -4485,16 +4502,19 @@ const runLookup = (name, { helpers, getDb }, args) => {
  * (public/mcp/approvals.js). Same runner and the same read-only ctx.runQuery
  * as an approved chat run; credential values are scrubbed from the rows.
  */
-async function runMcpCode(helpers, code) {
+async function runMcpCode(helpers, code, { getDb = null, title = null } = {}) {
   const skill = helpers?.pluginManager?.getSkill?.('javascript-executor');
   if (!skill || typeof skill.runTransformFunction !== 'function') {
     throw new Error('javascript-executor skill is not available');
   }
-  const output = await skill.runTransformFunction({
+  const output = await withJsExecution({
+    getDb, source: 'mcp', title: title || 'Code from an MCP client', code,
+    secretValues: savedValues(helpers),
+  }, () => skill.runTransformFunction({
     transformFunction: code,
     records: [],
     helpers: readOnlyHelpers(helpers, null),
-  });
+  }));
   return { ran: true, recordCount: output.length, rows: output.slice(0, MAX_QUERY_ROWS) };
 }
 
@@ -4503,17 +4523,23 @@ async function runMcpCode(helpers, code) {
  * Same read-only helpers as the first run; the layout is kept and only the
  * datasets change (presentation skill's refreshPresentation).
  */
-async function refreshPresentation({ presentation, helpers }) {
+async function refreshPresentation({ presentation, helpers, getDb = null }) {
   const jsSkill = helpers?.pluginManager?.getSkill?.('javascript-executor');
   if (!jsSkill || typeof jsSkill.runTransformFunction !== 'function') {
     throw new Error('javascript-executor skill is not available');
   }
   const skill = getPresentationSkill(helpers);
-  return skill.refreshPresentation(presentation, (code) => jsSkill.runTransformFunction({
+  return skill.refreshPresentation(presentation, (code) => withJsExecution({
+    getDb,
+    source: 'dashboard',
+    title: `Refresh dashboard: ${presentation?.title || 'untitled'}`,
+    code,
+    secretValues: savedValues(helpers),
+  }, () => jsSkill.runTransformFunction({
     transformFunction: code,
     records: [],
     helpers: readOnlyHelpers(helpers, null),
-  }), {
+  })), {
     // New numbers → new words, when an AI provider is set up. Reading only: the
     // text is rewritten from the datasets the approved code just returned.
     rewrite: typeof helpers.callAI === 'function'

@@ -19,14 +19,29 @@ const formatDuration = (ms) => {
 
 const formatStarted = (t) => t ? moment(t).format('MMM DD HH:mm') : '—';
 
-// Triggers we recognize for filtering — stored on execution.trigger.type
-const ALL_TRIGGERS = ['manual', 'schedule'];
+// Triggers we recognize for filtering — stored on execution.trigger.type.
+// chat / mcp / dashboard are where a JavaScript run came from
+// (public/NodeExecution/jsExecution.js).
+const ALL_TRIGGERS = ['manual', 'schedule', 'node', 'chat', 'mcp', 'dashboard'];
+const TRIGGER_LABELS = {
+  manual: 'Manual', schedule: 'Schedule', node: 'Single node',
+  chat: 'Assistant', mcp: 'MCP client', dashboard: 'Dashboard',
+};
+const WORKFLOW_TRIGGERS = ['manual', 'schedule', 'node', 'mcp'];
+const JS_TRIGGERS = ['chat', 'mcp', 'dashboard'];
+
+// What kind of run a row is. Workflow and single-node runs carry no kind.
+const ALL_KINDS = [['', 'All'], ['workflow', 'Workflows'], ['javascript', 'JavaScript']];
+const isJsRun = (ex) => ex && ex.kind === 'javascript';
+const EMPTY_FILTERS = { kind: '', status: '', workflow: '', trigger: '', user: '', search: '' };
 const ALL_STATUSES = ['completed', 'running', 'failed', 'cancelled'];
 
 // ── Filter Bar ──────────────────────────────────────────────────────
 const FilterBar = ({ filters, setFilters, workflows, users }) => {
-  const activeCount = (filters.status ? 1 : 0) + (filters.workflow ? 1 : 0) +
+  const activeCount = (filters.kind ? 1 : 0) + (filters.status ? 1 : 0) + (filters.workflow ? 1 : 0) +
     (filters.trigger ? 1 : 0) + (filters.user ? 1 : 0) + (filters.search ? 1 : 0);
+  const triggers = filters.kind === 'javascript' ? JS_TRIGGERS
+    : filters.kind === 'workflow' ? WORKFLOW_TRIGGERS : ALL_TRIGGERS;
 
   const pill = (label, active, onClick) => (
     <button type="button" onClick={onClick}
@@ -54,7 +69,7 @@ const FilterBar = ({ filters, setFilters, workflows, users }) => {
             {I('eye', C.dim, 12)}
           </span>
           <input
-            placeholder="Search workflow name…"
+            placeholder="Search by name…"
             value={filters.search}
             onChange={e => setFilters(f => ({ ...f, search: e.target.value }))}
             style={{
@@ -68,7 +83,7 @@ const FilterBar = ({ filters, setFilters, workflows, users }) => {
         </div>
         {activeCount > 0 && (
           <button type="button"
-            onClick={() => setFilters({ status: '', workflow: '', trigger: '', user: '', search: '' })}
+            onClick={() => setFilters(EMPTY_FILTERS)}
             style={{
               fontSize: 11, color: C.muted, background: 'none', border: `1px solid ${C.border}`,
               borderRadius: 4, padding: '5px 10px', cursor: 'pointer', fontFamily: SANS,
@@ -81,6 +96,24 @@ const FilterBar = ({ filters, setFilters, workflows, users }) => {
             }}>{activeCount}</span>
           </button>
         )}
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span style={{
+          fontSize: 10, color: C.dim, fontWeight: 600, textTransform: 'uppercase',
+          letterSpacing: '0.06em', fontFamily: MONO, minWidth: 44,
+        }}>Type</span>
+        {ALL_KINDS.map(([k, label]) => pill(
+          label,
+          filters.kind === k,
+          // A trigger from the other kind would leave the list empty.
+          () => setFilters(f => ({
+            ...f,
+            kind: k,
+            trigger: f.trigger && k && !(k === 'javascript' ? JS_TRIGGERS : WORKFLOW_TRIGGERS).includes(f.trigger)
+              ? '' : f.trigger,
+          })),
+        ))}
       </div>
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -115,8 +148,8 @@ const FilterBar = ({ filters, setFilters, workflows, users }) => {
           fontSize: 10, color: C.dim, fontWeight: 600, textTransform: 'uppercase',
           letterSpacing: '0.06em', fontFamily: MONO,
         }}>Trigger</span>
-        {ALL_TRIGGERS.map(t => pill(
-          t.charAt(0).toUpperCase() + t.slice(1),
+        {triggers.map(t => pill(
+          TRIGGER_LABELS[t] || t,
           filters.trigger === t,
           () => setFilters(f => ({ ...f, trigger: f.trigger === t ? '' : t })),
         ))}
@@ -143,13 +176,24 @@ const FilterBar = ({ filters, setFilters, workflows, users }) => {
             borderRadius: 4, background: filters.workflow ? C.aD : '#fff',
             color: filters.workflow ? C.accent : C.muted, fontFamily: SANS, outline: 'none', cursor: 'pointer',
           }}>
-          <option value="">All workflows</option>
+          <option value="">All names</option>
           {workflows.map(w => <option key={w} value={w}>{w}</option>)}
         </select>
       </div>
     </div>
   );
 };
+
+// A JavaScript run's tag: "JS" and where it came from.
+const RunTag = ({ ex }) => (
+  <span style={{
+    flexShrink: 0, fontSize: 9.5, fontWeight: 700, fontFamily: MONO,
+    padding: '1px 6px', borderRadius: 3, letterSpacing: '0.03em',
+    color: '#92400e', background: '#fef3c7', border: '1px solid #fde68a',
+  }}>
+    JS{ex.trigger?.type ? ` · ${TRIGGER_LABELS[ex.trigger.type] || ex.trigger.type}` : ''}
+  </span>
+);
 
 // ── Execution Row ───────────────────────────────────────────────────
 const ExecutionRow = ({ ex, onSelect, selectedId }) => {
@@ -163,16 +207,22 @@ const ExecutionRow = ({ ex, onSelect, selectedId }) => {
       onClick={() => onSelect(ex)}
       style={{
         display: 'grid',
-        gridTemplateColumns: '1fr 120px 130px 90px 100px 110px 90px',
+        gridTemplateColumns: 'minmax(0, 1fr) 120px 130px 90px 100px 110px 90px',
         alignItems: 'center', gap: 12, padding: '11px 16px',
         background: active ? C.aD : hov ? C.surface : 'transparent',
         borderBottom: `1px solid ${C.border}`,
         borderLeft: active ? `2px solid ${C.accent}` : '2px solid transparent',
         transition: 'background 0.1s', cursor: 'pointer',
       }}>
-      <div>
-        <div style={{ fontSize: 12, fontWeight: 600, color: C.text, letterSpacing: '-0.01em' }}>
-          {ex.workflowName || ex.workflowId}
+      <div style={{ minWidth: 0 }} title={ex.workflowName || ex.workflowId}>
+        <div style={{
+          fontSize: 12, fontWeight: 600, color: C.text, letterSpacing: '-0.01em',
+          display: 'flex', alignItems: 'center', gap: 6, minWidth: 0,
+        }}>
+          {isJsRun(ex) && <RunTag ex={ex} />}
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {ex.workflowName || ex.workflowId}
+          </span>
         </div>
         {errorMsg && (
           <div style={{
@@ -226,10 +276,15 @@ const LOG_COLORS = {
 // the key itself would not read as one: `rowRange` is a span of RECORDS, and
 // "rowRange=50,001–100,000" next to "rows=50000 rows" reads like two counts.
 const META_FIELDS = [
-  ['connector', ''], ['skillId', ''], ['phase', ''], ['table', ''],
+  ['connector', ''], ['skillId', ''], ['phase', ''], ['table', ''], ['tool', ''],
   ['rowCount', ' rows'], ['rows', ' rows'], ['rowRange', '', 'records'],
-  ['durationMs', 'ms'],
+  ['bytes', ' bytes'], ['durationMs', 'ms'],
 ];
+
+// A request line (kind 'http', from the JavaScript sandbox's ctx.axios, or
+// 'mcp' for an MCP tool call) also carries what was sent. Credential values
+// were taken out before it was written (plugins/skills/javascript-executor/lib/http.js).
+const REQUEST_FIELDS = [['params', 'params'], ['body', 'body'], ['headers', 'header names']];
 
 // Values that are their own label — a connector name, a phase — print bare.
 const UNLABELLED_META = new Set(['connector', 'skillId', 'phase']);
@@ -259,6 +314,16 @@ const LogLine = ({ l }) => {
           {meta.join('  ·  ')}
         </div>
       )}
+      {d && (d.kind === 'http' || d.kind === 'mcp') && REQUEST_FIELDS
+        .filter(([k]) => d[k] != null && d[k] !== '')
+        .map(([k, label]) => (
+          <div key={k} style={{
+            marginLeft: 92, color: '#94a3b8', fontSize: 10.5,
+            whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+          }}>
+            <span style={{ color: '#64748b' }}>{label}: </span>{d[k]}
+          </div>
+        ))}
       {d?.sql && (
         <pre style={{
           margin: '4px 0 0 92px', padding: '6px 8px', background: '#1e293b',
@@ -354,9 +419,15 @@ const buildNodeOrder = (detail) => {
   return ordered;
 };
 
+// Runs saved before the storage fix in electron.js (encodeUpdate) hold each
+// batch of traced lines as one {"$each": [...]} entry. Unpack those.
+const flattenLogs = (logs) => (logs || []).flatMap(l => (
+  l && Array.isArray(l.$each) ? l.$each : [l]
+));
+
 const groupLogsByNode = (logs) => {
   const map = new Map();
-  (logs || []).forEach(log => {
+  flattenLogs(logs).forEach(log => {
     const key = log.nodeId || log.nodeName || '__global__';
     if (!map.has(key)) map.set(key, []);
     map.get(key).push(log);
@@ -395,7 +466,8 @@ const DetailPanel = ({ ex, onClose }) => {
             <div style={{
               fontSize: 14, fontWeight: 700, color: C.text,
               letterSpacing: '-0.02em', marginBottom: 6,
-            }}>{ex.workflowName || ex.workflowId}</div>
+              display: 'flex', alignItems: 'center', gap: 8,
+            }}>{isJsRun(ex) && <RunTag ex={ex} />}{ex.workflowName || ex.workflowId}</div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <StatusBadge status={ex.status} />
               <span style={{
@@ -410,7 +482,7 @@ const DetailPanel = ({ ex, onClose }) => {
                   fontSize: 11, color: C.dim, fontFamily: MONO,
                   display: 'flex', alignItems: 'center', gap: 3,
                 }}>
-                  {I('zap', C.dim, 10)} {ex.trigger.type}
+                  {I('zap', C.dim, 10)} {TRIGGER_LABELS[ex.trigger.type] || ex.trigger.type}
                 </span>
               )}
               {(ex.username || ex.user) && (
@@ -499,6 +571,7 @@ const DetailPanel = ({ ex, onClose }) => {
           </div>
         )}
 
+        {isJsRun(ex) ? <JsRunBody ex={ex} /> : (
         <div style={{
           flex: 1, overflow: 'auto', padding: '16px 20px',
           display: 'flex', flexDirection: 'column', gap: 20,
@@ -566,8 +639,54 @@ const DetailPanel = ({ ex, onClose }) => {
             </div>
           )}
         </div>
+        )}
       </div>
     </>
+  );
+};
+
+// ── A JavaScript run: the code, then its requests and log lines ─────
+const SECTION_TITLE = {
+  fontSize: 11, fontWeight: 700, color: C.muted, textTransform: 'uppercase',
+  letterSpacing: '0.07em', fontFamily: MONO, marginBottom: 8,
+};
+
+const JsRunBody = ({ ex }) => {
+  const logs = flattenLogs(ex.logs);
+  const requests = logs.filter(l => l.detail && (l.detail.kind === 'http' || l.detail.kind === 'mcp')).length;
+  return (
+    <div style={{
+      flex: 1, overflow: 'auto', padding: '16px 20px',
+      display: 'flex', flexDirection: 'column', gap: 20,
+    }}>
+      <div>
+        <div style={SECTION_TITLE}>
+          Requests and logs
+          <span style={{ marginLeft: 6, fontWeight: 400, color: C.dim, textTransform: 'none', letterSpacing: 0 }}>
+            — {requests} {requests === 1 ? 'request' : 'requests'}; saved connection values are never logged
+          </span>
+        </div>
+        <div style={{
+          background: '#0f172a', padding: '10px 14px', fontFamily: MONO, fontSize: 11,
+          lineHeight: 1.7, overflowX: 'auto', borderRadius: 5,
+        }}>
+          {logs.length === 0
+            ? <span style={{ color: '#64748b' }}>This run made no requests and wrote no log lines.</span>
+            : logs.map((l, i) => <LogLine key={i} l={l} />)}
+        </div>
+      </div>
+      {ex.code && (
+        <div>
+          <div style={SECTION_TITLE}>Code</div>
+          <pre style={{
+            margin: 0, padding: '10px 12px', background: C.surface,
+            border: `1px solid ${C.border}`, borderRadius: 5, color: C.text,
+            fontFamily: MONO, fontSize: 11, lineHeight: 1.55,
+            whiteSpace: 'pre', overflow: 'auto', maxHeight: 420,
+          }}>{ex.code}</pre>
+        </div>
+      )}
+    </div>
   );
 };
 
@@ -577,9 +696,11 @@ const ExecutionTab = ({ onContextChange = () => {} }) => {
   const [selectedExecution, setSelectedExecution] = useState(null);
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState(null);
-  const [filters, setFilters] = useState({
-    status: '', workflow: '', trigger: '', user: '', search: '',
-  });
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  // The Type filter is applied in the query, not to the loaded page: JavaScript
+  // runs can outnumber workflow runs many times over, and filtering one page
+  // of 50 would hide most of either kind.
+  const kindRef = React.useRef('');
   const [pagination, setPagination] = useState({ page: 1, limit: 50, total: 0, hasMore: false });
 
   const fetchExecutions = async (page = 1, showLoading = true) => {
@@ -601,7 +722,7 @@ const ExecutionTab = ({ onContextChange = () => {} }) => {
       //     setExecutions([]);
       //   }
       // } else {
-      const result = await executionsDb.getAll({ page, limit: pagination.limit });
+      const result = await executionsDb.getAll({ page, limit: pagination.limit, kind: kindRef.current });
       setExecutions(result.docs || []);
       setPagination(prev => ({
         ...prev, page, total: result.total, hasMore: result.hasMore,
@@ -641,7 +762,7 @@ const ExecutionTab = ({ onContextChange = () => {} }) => {
       //   });
       //   if (response.data.success) setStats(response.data.data);
       // } else {
-      setStats(await executionsDb.getStats());
+      setStats(await executionsDb.getStats({ kind: kindRef.current }));
       // }
     } catch (error) {
       console.error('Error fetching stats:', error);
@@ -658,6 +779,14 @@ const ExecutionTab = ({ onContextChange = () => {} }) => {
     return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (kindRef.current === filters.kind) return;
+    kindRef.current = filters.kind;
+    fetchExecutions(1);
+    fetchStats();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filters.kind]);
 
   // Focus the chat assistant on the open execution; passing null (on close)
   // takes it back out of focus.
@@ -785,8 +914,8 @@ const ExecutionTab = ({ onContextChange = () => {} }) => {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', background: C.surface }}>
       <PageHeader
-        title="Workflow Executions"
-        sub="Monitor execution history and logs"
+        title="Executions"
+        sub="Workflow runs and JavaScript runs, with their logs"
         actions={[
           <Btn key="r" icon="reload" onClick={handleRefresh} disabled={loading}>Refresh</Btn>,
         ]}
@@ -810,10 +939,10 @@ const ExecutionTab = ({ onContextChange = () => {} }) => {
 
         <div style={{ background: '#fff', border: `1px solid ${C.border}`, borderRadius: 6, overflow: 'hidden', flexShrink: 0 }}>
           <div style={{
-            display: 'grid', gridTemplateColumns: '1fr 120px 130px 90px 100px 110px 90px',
+            display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 120px 130px 90px 100px 110px 90px',
             gap: 12, padding: '9px 16px', background: C.surface, borderBottom: `1px solid ${C.border}`,
           }}>
-            {['Workflow', 'Status', 'Started', 'Duration', 'Records', 'User', ''].map((h, i) => (
+            {['Name', 'Status', 'Started', 'Duration', 'Records', 'User', ''].map((h, i) => (
               <span key={h + i} style={{
                 fontSize: 10, fontWeight: 700, color: C.muted,
                 textTransform: 'uppercase', letterSpacing: '0.06em', fontFamily: MONO,
@@ -829,7 +958,9 @@ const ExecutionTab = ({ onContextChange = () => {} }) => {
           ) : filtered.length === 0 ? (
             <div style={{ padding: '40px 16px', textAlign: 'center', color: C.dim, fontSize: 12 }}>
               {executions.length === 0
-                ? 'No executions yet — workflow executions will appear here once you run your workflows.'
+                ? (filters.kind === 'javascript'
+                  ? 'No JavaScript runs yet. Code the assistant, an MCP client or a dashboard refresh runs will appear here.'
+                  : 'No executions yet — workflow executions will appear here once you run your workflows.')
                 : 'No executions match the current filters'}
             </div>
           ) : filtered.map(ex => (

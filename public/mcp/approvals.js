@@ -1,8 +1,9 @@
 /**
  * Asking the user before an outside AI app's code runs.
  *
- * An MCP client's run_javascript call parks its code here and waits. The app
- * window shows the code (src/components/Settings/McpCodeApproval.js); the user
+ * An MCP client's run_javascript call parks its code here and waits, and so
+ * does a run_workflow call, with the workflow it wants to run. The app window
+ * shows the request (src/components/Settings/McpCodeApproval.js); the user
  * clicks Run or Don't run, and the answer comes back through
  * `mcp:approval-response`. Nothing runs without that click: no window, a
  * closed window, or no answer within the timeout all count as "no".
@@ -24,8 +25,8 @@ const MAX_WAITING = 5;
 function createApprovals({ send, alert = () => {}, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   const waiting = new Map(); // id -> { request, resolve, timer }
 
-  const publicView = ({ id, code, explanation, client, createdAt, expiresAt }) => ({
-    id, code, explanation, client, createdAt, expiresAt,
+  const publicView = ({ id, kind, code, workflow, explanation, client, createdAt, expiresAt }) => ({
+    id, kind, code, workflow, explanation, client, createdAt, expiresAt,
   });
 
   function settle(id, verdict) {
@@ -41,14 +42,21 @@ function createApprovals({ send, alert = () => {}, timeoutMs = DEFAULT_TIMEOUT_M
 
   /**
    * Wait for the user's answer.
+   * @param {object} req
+   * @param {'code'|'workflow'} [req.kind] What is asking to run.
+   * @param {string} [req.code]      For 'code': the function.
+   * @param {object} [req.workflow]  For 'workflow': { id, name, description,
+   *   steps: [{ label, type }], writes: [label] } — what the card shows.
    * @returns {Promise<'approved'|'declined'|'timeout'|'unavailable'|'busy'>}
    */
-  function request({ code, explanation = '', client = '' }) {
+  function request({ kind = 'code', code = '', workflow = null, explanation = '', client = '' }) {
     if (waiting.size >= MAX_WAITING) return Promise.resolve('busy');
     const now = Date.now();
     const req = {
       id: crypto.randomUUID(),
-      code: String(code),
+      kind: kind === 'workflow' ? 'workflow' : 'code',
+      code: String(code || ''),
+      workflow: kind === 'workflow' && workflow ? workflow : null,
       explanation: String(explanation || '').slice(0, 2000),
       client: String(client || '').slice(0, 80),
       createdAt: now,
