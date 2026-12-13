@@ -1589,6 +1589,16 @@ const ApiKeySetup = ({ onComplete, isSettingsMode = false }) => {
   const handleKeySaved = () => onComplete({ via: 'key' });
   const handleSkip = handleKeySaved;
 
+  // "Skip for now": into the app with no AI provider. Everything that doesn't
+  // think (connections, the Data Explorer, workflows, dashboards, the MCP
+  // server) works; the chat shows how to add a provider (NoProviderNotice in
+  // Chat/ChatAssistant.js). Remembered, like the MCP-only choice, so the next
+  // launch doesn't ask again — App.js reads it.
+  const handleSkipAiSetup = () => {
+    try { localStorage.setItem('ternlux_setup_mode', 'skipped'); } catch (_) { /* best effort */ }
+    onComplete({ via: 'skipped' });
+  };
+
   // Different styling for settings mode vs full-screen mode
   const containerStyles = isSettingsMode
     ? {
@@ -1636,6 +1646,14 @@ const ApiKeySetup = ({ onComplete, isSettingsMode = false }) => {
               </Typography>
               <Typography variant="caption" color="text.secondary">
                 Run a model on this computer, connect a provider with your own API key, or use Ternlux from your own AI app
+              </Typography>
+            </Box>
+            <Box sx={{ ml: 'auto', textAlign: 'right' }}>
+              <Button variant="outlined" size="small" onClick={handleSkipAiSetup}>
+                Skip for now
+              </Button>
+              <Typography variant="caption" color="text.secondary" display="block" mt={0.5}>
+                Add an AI provider later in Settings
               </Typography>
             </Box>
           </Box>

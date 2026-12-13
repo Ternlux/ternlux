@@ -67,12 +67,13 @@ function App() {
         console.warn('Could not sync analytics preference:', e);
       }
 
-      // An AI provider — or the "MCP server only" choice, where an outside AI app
-      // does the thinking — unlocks the app. Signing in is optional (Settings → Account).
+      // An AI provider, the "MCP server only" choice (an outside AI app does the
+      // thinking), or "Skip for now" on the setup screen unlocks the app.
+      // Signing in is optional (Settings → Account).
       const hasLlmKey = await hasAnyApiKey();
-      let mcpOnly = false;
-      try { mcpOnly = localStorage.getItem('ternlux_setup_mode') === 'mcp'; } catch (_) { /* no storage */ }
-      setApiKeyReady(hasLlmKey || mcpOnly);
+      let setupChosen = false;
+      try { setupChosen = ['mcp', 'skipped'].includes(localStorage.getItem('ternlux_setup_mode')); } catch (_) { /* no storage */ }
+      setApiKeyReady(hasLlmKey || setupChosen);
     };
     init();
   }, []);

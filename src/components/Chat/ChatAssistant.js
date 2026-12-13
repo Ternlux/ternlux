@@ -2121,7 +2121,8 @@ const NoProviderNotice = () => (
       </div>
       <div style={{ fontSize: 12, lineHeight: 1.5, color: C.text }}>
         The assistant needs an AI provider. Pick one in Settings — a model on this computer works
-        without an API key. Apps connected over MCP keep working either way.
+        without an API key. Everything else in Ternlux works without one, and so do apps
+        connected over MCP.
       </div>
       <button type="button"
         onClick={() => window.dispatchEvent(new CustomEvent('ternlux:open-settings', { detail: { tab: 'provider' } }))}
