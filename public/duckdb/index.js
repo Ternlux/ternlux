@@ -82,11 +82,40 @@ const sessionEpoch = () => sessionGeneration;
  * second connection on this instance sees every attached database and every
  * registered source without repeating the work.
  */
+/**
+ * Settings the instance is created with, so DuckDB 2.x behaves as 1.x did
+ * wherever saved work or users' files depend on it. Instance-wide: every
+ * connection and every ATTACHed database gets them.
+ *
+ * - storage_compatibility_version: a database file this app CREATES (a
+ *   workflow's database, a .duckdb output on the user's Desktop) is written in
+ *   the 1.5 format, which DuckDB 1.x tools (Python, the CLI, DBeaver) and an
+ *   older Ternlux can still open. 2.0's own format cannot be read by any 1.x.
+ *   Files that already exist keep the format they have, so a 2.0 file from
+ *   elsewhere is still read.
+ * - lambda_syntax: `x -> x + 1` is an error in 2.0 unless enabled. Saved
+ *   workflows and AI-written SQL use it. (Removed in 2.1: by then saved SQL
+ *   must have moved to `lambda x: x + 1`.)
+ * - legacy_disable_null_type: `SELECT NULL AS x` makes an INTEGER column as in
+ *   1.x, not one of type "NULL" that refuses every later insert.
+ * - error_on_division_by_zero: `//` and `%` by zero give NULL, as in 1.x,
+ *   rather than failing a workflow that ran yesterday.
+ * - regex_match_operator_semantics: `~` matches the WHOLE string, as in 1.x;
+ *   2.0 made it a partial match, which would silently change results.
+ */
+const INSTANCE_SETTINGS = Object.freeze({
+  storage_compatibility_version: 'v1.5.0',
+  lambda_syntax: 'enable_single_arrow',
+  legacy_disable_null_type: 'true',
+  error_on_division_by_zero: 'false',
+  regex_match_operator_semantics: 'full',
+});
+
 async function getInstance() {
   if (!instancePromise) {
     instancePromise = (async () => {
       const { DuckDBInstance } = require('@duckdb/node-api');
-      return DuckDBInstance.create(':memory:');
+      return DuckDBInstance.create(':memory:', { ...INSTANCE_SETTINGS });
     })().catch((err) => {
       instancePromise = null; // let a later call retry
       throw err;

@@ -121,7 +121,7 @@ transfomer: {
           "previewSql": "SELECT * EXCLUDE (raw_blob), cust_nm AS customer_name FROM orders LIMIT 100"
         }
 
-        Provide working DuckDB SQL.`,
+        Provide working DuckDB SQL (DuckDB 2.x). Write list lambdas as lambda x: x + 1, never x -> x + 1.`,
 
         // `target` is what the statements must address. For a source that is
         // already a table it is that table's name; for a FILE it is the staging
@@ -240,7 +240,7 @@ transfomer: {
           "previewSql": "SELECT customer.address.city, customer.address.geo FROM orders LIMIT 100"
         }
 
-        Provide working DuckDB SQL.`,
+        Provide working DuckDB SQL (DuckDB 2.x). Write list lambdas as lambda x: x + 1, never x -> x + 1.`,
 
         transformationRequest: (userRequest, sourceTablesInfo, dbyType, isSourceLocal = false, availableSkills = [], defaultSchema = null) => `You are an intelligent data transformation assistant. Analyze the user's request and determine the best course of action.
 
