@@ -11,6 +11,8 @@ what it built. You bring your own key for your preferred provider.
 - [Skill capabilities](helpers-bundle.md) — what generated code can use
   at run time
 - [Embeddings](embeddings.md) — how text is turned into vectors
+- [Local models](local-models.md) — running models on this computer with
+  the bundled llama.cpp
 
 ## At a glance
 
@@ -18,6 +20,9 @@ what it built. You bring your own key for your preferred provider.
   generation, plus any OpenAI-compatible provider (OpenRouter, Groq,
   Together AI, Mistral AI, NVIDIA AI, Ollama, LM Studio, or a custom
   endpoint), and OpenAI for embeddings.
+- It also runs **local models itself**: a bundled llama.cpp runs a GGUF
+  chat or embedding model on your computer, so you don't need Ollama, LM
+  Studio or an API key. See [Local models](local-models.md).
 - You configure one or more keys; Ternlux uses your preferred provider
   when it has a key and falls back through a fixed order otherwise.
 - Decrypted keys never leave the background engine — the interactive

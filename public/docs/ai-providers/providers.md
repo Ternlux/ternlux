@@ -12,6 +12,14 @@ model's real limits.
 - **Anthropic Claude** — generation.
 - **Google Gemini** — generation.
 
+### On this computer (built in)
+
+- **Local models** — Ternlux ships with llama.cpp (`llama-server`) and
+  runs GGUF models itself, with no other software to install, no API key
+  and nothing sent to a cloud service. Pick and download a model in
+  **Settings → AI Provider → Local Models** (or choose *On this computer*
+  when you first launch Ternlux). See [Local models](local-models.md).
+
 ### OpenAI-compatible
 
 Any provider exposing an OpenAI-style `/chat/completions` endpoint routes
@@ -20,7 +28,8 @@ built-in provider once configured:
 
 - **OpenRouter**, **Groq**, **Together AI**, **Mistral AI**,
   **NVIDIA AI** — hosted, each with an API key.
-- **Ollama**, **LM Studio** — local model servers, no key required.
+- **Ollama**, **LM Studio** — external local model servers, no key
+  required, if you already run one.
 - **Custom (OpenAI-compatible)** — any other endpoint. You supply the
   base URL and model name yourself, stored alongside the key.
 
