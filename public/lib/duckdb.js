@@ -18,7 +18,7 @@ const folders = require('../imports/folderCatalog');
 
 /**
  * A third kind of `dbPath`: a FOLDER. Every readable file in it, at any depth,
- * is a table (see imports/folderCatalog.js for naming). Views are registered
+ * is a table, and every table in a database file inside it (see imports/folderCatalog.js for naming). Views are registered
  * only for the tables a query names — a folder of two thousand files must not
  * register two thousand views per query.
  */
@@ -33,7 +33,7 @@ async function ensureFolderViews(dbPath, tables) {
 }
 
 async function runFolderQuery(dbPath, sql) {
-  const cat = folders.catalog(dbPath);
+  const cat = await folders.catalog(dbPath);
   const named = folders.tablesNamedIn(sql, cat.tables);
   if (named.length === 0) {
     const some = cat.tables.slice(0, 15).map((t) => t.name).join(', ');
@@ -187,7 +187,7 @@ async function runQuery({ dbPath, query, operation, docs, tableName, mode = 'rep
 
 async function getTables({ dbPath } = {}) {
   // A folder lists its catalog without opening a single file.
-  if (folders.isFolder(dbPath)) return folders.catalog(dbPath).tables.map((t) => t.name);
+  if (folders.isFolder(dbPath)) return (await folders.catalog(dbPath)).tables.map((t) => t.name);
   if (isDb(dbPath)) return duck.tablesAt(dbPath);
   // The registered names, so a workbook reports its sheets rather than the one
   // name the file happens to have.
@@ -196,7 +196,7 @@ async function getTables({ dbPath } = {}) {
 
 async function getColumns({ dbPath, table } = {}) {
   if (folders.isFolder(dbPath)) {
-    const { tables } = folders.catalog(dbPath);
+    const { tables } = await folders.catalog(dbPath);
     const t = tables.find((x) => x.name.toLowerCase() === String(table || '').toLowerCase()) || (!table && tables[0]);
     if (!t) throw new Error(`No table "${table}" in this folder. List them with get_tables.`);
     const schema = await folders.schemaOf(t);

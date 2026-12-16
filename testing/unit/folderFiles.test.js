@@ -57,8 +57,8 @@ const connections = [folderConn];
 
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-test('the catalog walks nested folders and names tables after their path', () => {
-  const cat = folders.catalog(root);
+test('the catalog walks nested folders and names tables after their path', async () => {
+  const cat = await folders.catalog(root);
   const names = cat.tables.map((t) => t.name).sort();
   assert.deepStrictEqual(names, [
     't_2026_q3_invoices', 't_2026_q4_invoices', 'archive_2024_old_export', 'inquiries', 'vendors__Dallas', 'vendors__Houston',

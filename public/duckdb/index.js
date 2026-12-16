@@ -423,7 +423,7 @@ const sheetFor = (filePath, tableName) => {
  * `tableName` names inside it ({ path, sheet }); null for anything else. Read
  * from the folder now, so a file saved after the connection was made resolves.
  */
-function folderTableFor(filePath, tableName) {
+async function folderTableFor(filePath, tableName) {
   // Required here, not at the top: folderCatalog requires this module.
   // eslint-disable-next-line global-require
   const folders = require('../imports/folderCatalog');
@@ -627,6 +627,15 @@ function jsonRef(filePath) {
  * keeps long numeric ids intact. `sourceRef` remains the raw primitive.
  */
 async function tableRef(filePath, format = null, { sheet = null } = {}) {
+  // A table inside a database file — how a folder connection names the
+  // tables of a .sqlite / .duckdb it holds (imports/folderCatalog.js): `sheet`
+  // is the table. Quoted as is, not sanitised, so a table called "order items"
+  // is still found.
+  if (!format && isDatabaseFile(filePath)) {
+    if (!sheet) throw new Error(`Reading ${path.basename(filePath)} requires the name of a table in it.`);
+    const alias = await attachDb(filePath);
+    return `${quoteIdentifier(alias)}.${quoteIdentifier(sheet)}`;
+  }
   const resolved = format || detectFormat(filePath);
   if (resolved !== 'csv') {
     await ensureFormatSupport(resolved);
@@ -943,7 +952,7 @@ async function* streamFileRows(filePath, format = null, { sheet = null } = {}) {
  * carry the decision on its own.
  */
 async function* streamLocalRows(filePath, tableName, { format = null, sheet = null } = {}) {
-  const inFolder = folderTableFor(filePath, tableName);
+  const inFolder = await folderTableFor(filePath, tableName);
   if (inFolder) {
     yield* streamFileRows(inFolder.path, null, { sheet: inFolder.sheet });
     return;
@@ -963,7 +972,7 @@ async function* streamLocalRows(filePath, tableName, { format = null, sheet = nu
  * @returns {Promise<{name: string, type: string}[]>}
  */
 async function describeLocalSource(filePath, tableName, { format = null, sheet = null } = {}) {
-  const inFolder = folderTableFor(filePath, tableName);
+  const inFolder = await folderTableFor(filePath, tableName);
   if (inFolder) {
     const { columns } = await query(`SELECT * FROM ${await tableRef(inFolder.path, null, { sheet: inFolder.sheet })} LIMIT 0`);
     return columns;
@@ -1605,6 +1614,26 @@ const attached = new Map();
 // user's files and which are the app's own.
 const attachedPaths = new Map();
 
+/**
+ * The alias `dbPath` is (or will be) attached under.
+ *
+ * Normally aliasForDbPath — the file's name. But two files can share a name in
+ * different folders (a folder connection holding `a/retail.sqlite` and
+ * `b/retail.sqlite`, or a folder and a single-file connection to another
+ * `retail.sqlite`), and the attach cache is keyed by alias: the second file
+ * would quietly have been answered with the FIRST one's tables. So when the
+ * name is already held by a different file, this one gets the name plus a short
+ * hash of its path, which is stable for that path.
+ */
+function attachAliasFor(dbPath) {
+  const base = aliasForDbPath(dbPath);
+  const owner = attachedPaths.get(base);
+  if (!owner || path.resolve(owner) === path.resolve(String(dbPath))) return base;
+  // eslint-disable-next-line global-require
+  const hash = require('crypto').createHash('sha1').update(path.resolve(String(dbPath))).digest('hex').slice(0, 8);
+  return `${base}_${hash}`;
+}
+
 // ── holding the user's database files only while they are in use ──────────
 //
 // An ATTACHed .duckdb is locked by this process: DuckDB, Python or a second app
@@ -1714,7 +1743,7 @@ function isSqliteFile(filePath) {
  */
 async function attachDb(dbPath, { sqlite = false } = {}) {
   if (releasing) await releasing;
-  const alias = aliasForDbPath(dbPath);
+  const alias = attachAliasFor(dbPath);
   if (!attached.has(alias)) {
     attachedPaths.set(alias, dbPath);
     const pending = (async () => {
@@ -1773,7 +1802,7 @@ async function tablesAt(dbPath) {
  * keep its tables answering to a name whose owner no longer exists.
  */
 async function detachDb(dbPath) {
-  const alias = aliasForDbPath(dbPath);
+  const alias = attachAliasFor(dbPath);
   if (!attached.has(alias)) return;
   attached.delete(alias);
   attachedPaths.delete(alias);

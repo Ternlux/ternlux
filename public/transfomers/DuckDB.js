@@ -142,7 +142,7 @@ async function registerSource(sourceLocalPath, tableName, format = null, { workf
 
   // A FOLDER connection: the table names a file (and sheet) inside the folder.
   // Read it like any single file, under the table's own name.
-  const inFolder = duck.folderTableFor(sourceLocalPath, tableName);
+  const inFolder = await duck.folderTableFor(sourceLocalPath, tableName);
   if (inFolder) {
     const folderRef = await duck.tableRef(inFolder.path, null, { sheet: inFolder.sheet });
     await duck.registerAddressableViews({
@@ -290,7 +290,7 @@ async function describeResult({
           // describes a shape the transform never sees.
           : await (async () => {
             // A folder connection's table names a file in the folder.
-            const inFolder = duck.folderTableFor(sourceLocalPath, sourceName);
+            const inFolder = await duck.folderTableFor(sourceLocalPath, sourceName);
             return inFolder
               ? duck.tableRef(inFolder.path, null, { sheet: inFolder.sheet })
               : duck.tableRef(sourceLocalPath, sourceFormat, { sheet: duck.sheetFor(sourceLocalPath, sourceName) });

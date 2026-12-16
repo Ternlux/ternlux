@@ -366,16 +366,24 @@ const LocalFileConnectionForm = ({
         // A snapshot for workflow nodes, which address a table by its file. The
         // chat and the Data Explorer read the folder live instead.
         importedTables = result.tables.map((t) => t.name);
-        tablePaths = Object.fromEntries(result.tables.map((t) => [t.name, t.path]));
-        const sheeted = result.tables.filter((t) => t.sheet);
+        // A table inside a SQLite / DuckDB file the folder holds is addressed
+        // through the folder, not the file: the file's own path would leave a
+        // workflow node asking that database for `shop__orders`, a name only
+        // the folder knows. The folder resolves it to the right table.
+        const inDatabase = (t) => t.format === 'sqlite' || t.format === 'duckdb';
+        tablePaths = Object.fromEntries(result.tables.map((t) => [t.name, inDatabase(t) ? result.root : t.path]));
+        const sheeted = result.tables.filter((t) => t.sheet && !inDatabase(t));
         tableSheets = sheeted.length ? Object.fromEntries(sheeted.map((t) => [t.name, t.sheet])) : null;
         const { files, truncated } = result.summary || {};
         if (!files) {
-          message.warning('No CSV, Excel, JSON, Parquet or Avro files in this folder yet. Files saved here later will show up.', 8);
+          message.warning('No CSV, Excel, JSON, Parquet, Avro, SQLite or DuckDB files in this folder yet. Files saved here later will show up.', 8);
         } else {
           message.success(`Added ${files} file${files === 1 ? '' : 's'} (${result.tables.length} table${result.tables.length === 1 ? '' : 's'}), including subfolders`);
         }
         if (truncated) message.warning('This folder is very large; only part of it is listed.', 8);
+        for (const u of result.summary?.unreadable || []) {
+          message.warning(`${u.file} could not be opened: ${u.error}.`, 10);
+        }
         setUploadProgress(90);
       } else if (['spreadsheet', 'parquet', 'avro', 'json'].includes(fileType)) {
         setUploadProgress(IMPORT_BAND_START);
@@ -565,7 +573,7 @@ const LocalFileConnectionForm = ({
       spreadsheet: 'Add a CSV or Excel file — queried where it is, no import step',
       parquet: 'Add a Parquet file — queried where it is, no import step',
       avro: 'Add an Avro file — queried where it is, no import step',
-      folder: 'Add a folder — every CSV, Excel, JSON, Parquet and Avro file in it, including subfolders and files saved later'
+      folder: 'Add a folder — every CSV, Excel, JSON, Parquet, Avro, SQLite and DuckDB file in it, including subfolders and files saved later'
     };
     return descriptions[fileType] || 'Select a file to use as a data source';
   };
@@ -611,7 +619,7 @@ const LocalFileConnectionForm = ({
       spreadsheet: 'Excel (.xlsx, .xls) and CSV (.csv) files - Multi-sheet Excel files will create multiple tables',
       parquet: 'Parquet files (.parquet) - Columnar storage format',
       avro: 'Avro files (.avro) - Row-based storage format',
-      folder: 'Each file (or each sheet of a workbook) becomes a table named after its path in the folder. Hidden folders, lock files and files that look like credentials are skipped.'
+      folder: 'Each file (each sheet of a workbook, each table of a SQLite or DuckDB file) becomes a table named after its path in the folder. Hidden folders, lock files and files that look like credentials are skipped.'
     };
     return helps[fileType] || 'Select a valid file';
   };

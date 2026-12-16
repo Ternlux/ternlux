@@ -23,9 +23,9 @@ function localSqlitePath(conn) {
  * being read is what decides which file that is; everything else has one path
  * and the table name is only a label.
  */
-function duckSourcePath(connection, tableName) {
+async function duckSourcePath(connection, tableName) {
   const paths = connection?.dbConfig?.tablePaths;
-  if (tableName && paths && typeof paths === 'object' && paths[tableName]) return paths[tableName];
+  if (tableName && paths && typeof paths === 'object' && paths[tableName]) return { path: paths[tableName], inner: null };
   return folderFileOr(localFilePathOf(connection), tableName);
 }
 
@@ -33,11 +33,15 @@ function duckSourcePath(connection, tableName) {
  * A FOLDER connection's path names a directory; the table names the file in it
  * (imports/folderCatalog.js). Resolve to that file, read now so a file saved
  * after the connection was made works. Anything else passes through unchanged.
+ *
+ * Returns { path, inner }: `inner` is the table inside a database file the
+ * folder holds (`shop__orders` → shop.sqlite's "orders"), null otherwise.
  */
-function folderFileOr(filePath, tableName) {
+async function folderFileOr(filePath, tableName) {
   const duck = require('../duckdb');
-  const hit = filePath ? duck.folderTableFor(filePath, tableName) : null;
-  return hit ? hit.path : filePath;
+  const hit = filePath ? await duck.folderTableFor(filePath, tableName) : null;
+  if (!hit) return { path: filePath, inner: null };
+  return { path: hit.path, inner: duck.isDatabaseFile(hit.path) ? hit.sheet : null };
 }
 
 /**
@@ -89,7 +93,7 @@ async function withDuckDBSource(sourceConnection, sourceConfig, fn) {
     || sourceConfig.sourceTableSchema?.tableName
     || sourceConfig.tempTableName
     || null;
-  const dbPath = duckSourcePath(sourceConnection, table);
+  const { path: dbPath, inner } = await duckSourcePath(sourceConnection, table);
   if (!dbPath) {
     throw new Error(
       `Local source "${table || sourceConfig.sourceNodeId || 'unknown'}" has no file path`
@@ -113,7 +117,8 @@ async function withDuckDBSource(sourceConnection, sourceConfig, fn) {
     // spaces, dashes and all — so it is quoted as-is. Only tables this app
     // wrote (a workflow's own database) were created under the sanitized form.
     const DuckDB = require('../transfomers/DuckDB');
-    const tableIdent = (!isSqlite && DuckDB.isWorkflowDb(dbPath)) ? duck.sanitizeIdentifier(table) : table;
+    const tableIdent = inner
+      || ((!isSqlite && DuckDB.isWorkflowDb(dbPath)) ? duck.sanitizeIdentifier(table) : table);
     body = `SELECT * FROM ${duck.quoteIdentifier(alias)}.${duck.quoteIdentifier(tableIdent)}`;
   } else {
     // A data file, read where it lies. For a workbook the table name is the
@@ -678,7 +683,7 @@ async function executeLocalDuckDBJoin({
 
       const sourceConnection = sourceConfig.connection || sourceConfig.sourceConnection || {};
       // A folder connection resolves to the file this source's table names.
-      const filePath = folderFileOr(localFilePathOf(sourceConnection), sourceConfig.tableName || name);
+      const { path: filePath, inner } = await folderFileOr(localFilePathOf(sourceConnection), sourceConfig.tableName || name);
       let body;
 
       if (DuckDB.isWorkflowDb(filePath)) {
@@ -689,7 +694,7 @@ async function executeLocalDuckDBJoin({
         // A database file the user owns — SQLite (through DuckDB's sqlite
         // extension) or DuckDB. Attached and read in place: its table under
         // the name its owner gave it, never copied into staging first.
-        const table = sourceConfig.tableName || sourceConfig.sourceTableSchema?.tableName || null;
+        const table = inner || sourceConfig.tableName || sourceConfig.sourceTableSchema?.tableName || null;
         if (!table) {
           throw new Error(`Join source "${sourceConfig.sourceNodeId}" reads ${path.basename(filePath)} but names no table in it.`);
         }

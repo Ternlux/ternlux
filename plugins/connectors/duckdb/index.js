@@ -111,13 +111,13 @@ const isDatabase = (filePath) => /\.(duckdb|sqlite|sqlite3|db)$/i.test(String(fi
  * path no longer identifies the table and the sheet name is what picks it out.
  * Null for every other format, which has only one table per file.
  */
-function tablesOf(config) {
+async function tablesOf(config) {
   // A FOLDER connection: every readable file under it, at any depth, read from
   // the folder itself on every call so a file saved there later is a table
   // straight away. The table map recorded on the connection is only a snapshot
   // for workflows, so it is not consulted here.
   if (folders.isFolder(config.dbPath)) {
-    return folders.catalog(config.dbPath).tables.map((t) => ({ name: t.name, path: t.path, sheet: t.sheet }));
+    return (await folders.catalog(config.dbPath)).tables.map((t) => ({ name: t.name, path: t.path, sheet: t.sheet }));
   }
   const sheets = config.tableSheets && typeof config.tableSheets === 'object' ? config.tableSheets : {};
   const paths = config.tablePaths && typeof config.tablePaths === 'object' ? config.tablePaths : null;
@@ -202,12 +202,13 @@ const fileExists = (filePath) => {
  */
 const registrationCache = new Map();
 
-function registrationKey(config, schema) {
+async function registrationKey(config, schema) {
+  const tables = await tablesOf(config);
   return JSON.stringify([
     duck.sessionEpoch(),
     schema,
     config.format || null,
-    tablesOf(config).map((t) => [t.name, t.sheet || null, fileVersion(t.path)]),
+    tables.map((t) => [t.name, t.sheet || null, fileVersion(t.path)]),
   ]);
 }
 
@@ -228,14 +229,42 @@ async function registerSchema(config, connectionId) {
   if (isDatabase(config.dbPath)) return buildSchema(config, connectionId);
 
   const schema = schemaFor(connectionId, config);
-  const key = registrationKey(config, schema);
+  const key = await registrationKey(config, schema);
   const cacheId = connectionId || config.dbPath;
   const cached = registrationCache.get(cacheId);
-  if (cached && cached.key === key) return cached.result;
+  if (cached && cached.key === key && await reattached(cached.databases)) return cached.result;
 
   const result = await buildSchema(config, connectionId);
-  registrationCache.set(cacheId, { key, result });
+  registrationCache.set(cacheId, { key, result, databases: await databasesOf(result) });
   return result;
+}
+
+/**
+ * The database files a folder's views read from, each with the alias it is
+ * attached under. A view over a table in a folder's SQLite / DuckDB file names
+ * that alias, and the user's databases are detached once the engine goes idle
+ * (duck.holdDatabases) — so a cached registration is only good if each one is
+ * attached again under the SAME alias.
+ */
+async function databasesOf(result) {
+  const paths = [...new Set(result.tables.filter((t) => duck.isDatabaseFile(t.path)).map((t) => t.path))];
+  const out = [];
+  for (const p of paths) out.push({ path: p, alias: await duck.attachDb(p) });
+  return out;
+}
+
+/**
+ * Re-attach a cached registration's databases. False when one now gets a
+ * different alias (another file took the name meanwhile): the views name the
+ * old one, so the registration has to be built again.
+ */
+async function reattached(databases = []) {
+  for (const db of databases) {
+    let alias;
+    try { alias = await duck.attachDb(db.path); } catch (_) { return false; }
+    if (alias !== db.alias) return false;
+  }
+  return true;
 }
 
 /** registerSchema without the memo — the work itself. */
@@ -284,7 +313,7 @@ async function buildSchema(config, connectionId) {
 
   const tables = [];
   const isFolder = folders.isFolder(config.dbPath);
-  for (const table of tablesOf(config)) {
+  for (const table of await tablesOf(config)) {
     const format = (isFolder ? null : config.format) || duck.detectFormat(table.path);
     const ref = `${duck.quoteIdentifier(schema)}.${duck.quoteIdentifier(table.name)}`;
     let from;
@@ -411,7 +440,7 @@ async function listTables(config, connectionId) {
   }
 
   const schema = schemaFor(connectionId, config);
-  return tablesOf(config)
+  return (await tablesOf(config))
     .filter((table) => fileExists(table.path))
     .map((table) => ({
       schema,

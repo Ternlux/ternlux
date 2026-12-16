@@ -85,11 +85,14 @@ async function localTables(connections, { connection = null } = {}) {
     const root = c.fileInfo?.filePath || c.localPath;
     if (folders.isFolder(root)) {
       let cat;
-      try { cat = folders.catalog(root); } catch (err) {
+      try { cat = await folders.catalog(root); } catch (err) {
         sources.push({ connection: c.name, kind: 'folder', root, error: err.message });
         continue;
       }
-      sources.push({ connection: c.name, kind: 'folder', root: cat.root, files: cat.files, truncated: cat.truncated || undefined });
+      sources.push({
+        connection: c.name, kind: 'folder', root: cat.root, files: cat.files, truncated: cat.truncated || undefined,
+        unreadable: cat.unreadable?.length ? cat.unreadable : undefined,
+      });
       for (const t of cat.tables) tables.push({ ...t, connection: c.name });
       continue;
     }
@@ -155,8 +158,12 @@ function applyFilters(tables, args) {
     && (before === null || t.mtimeMs <= before));
 }
 
+const isDatabaseFormat = (format) => format === 'sqlite' || format === 'duckdb';
+
 const where = (t) => ({
-  connection: t.connection, table: t.name, file: t.rel, ...(t.sheet ? { sheet: t.sheet } : {}),
+  connection: t.connection, table: t.name, file: t.rel,
+  // For a SQLite / DuckDB file, `sheet` holds the table inside it.
+  ...(t.sheet ? (isDatabaseFormat(t.format) ? { table_in_file: t.sheet } : { sheet: t.sheet }) : {}),
   ...(t.also_in ? { also_in: t.also_in } : {}),
   ...(t.freshness ? { freshness: t.freshness } : {}),
 });

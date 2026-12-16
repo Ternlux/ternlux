@@ -120,8 +120,8 @@ function allTools() {
       level: 'schema',
       name: 'list_connections',
       description: 'The connections saved in Ternlux: id, name, dbType, category and type. No credentials. Call this '
-        + 'first. A folder connection is a directory whose CSV, Excel, JSON, Parquet and Avro files (at any depth, '
-        + 'including files added later) are its tables. The table name is NOT the connection name: call get_tables '
+        + 'first. A folder connection is a directory whose CSV, Excel, JSON, Parquet and Avro files, and the tables in its SQLite and '
+        + 'DuckDB files (at any depth, including files added later), are its tables. The table name is NOT the connection name: call get_tables '
         + '(or find_files for local files) before querying rather than guessing.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       run: async () => (await helpers()).connections.map((c) => ({

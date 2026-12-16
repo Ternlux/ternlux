@@ -1065,7 +1065,7 @@ ipcMain.handle('db:read-local-collection', async (_event, { filePath, limit = 10
     // A folder connection: the table names a file (and sheet) inside the folder,
     // resolved now so a file saved after the connection was made is readable.
     if (storageType === 'duckdb' && filePath && require('./imports/folderCatalog').isFolder(filePath)) {
-      const t = require('./imports/folderCatalog').resolveTable(filePath, tableName);
+      const t = await require('./imports/folderCatalog').resolveTable(filePath, tableName);
       const duck = require('./duckdb');
       const result = await duck.readHead(t.path, limit, null, { sheet: t.sheet || null });
       return {
@@ -1370,7 +1370,7 @@ ipcMain.handle('file:register-local', async (_event, {
  * file:register-folder — record a FOLDER as a data source.
  *
  * Every CSV, Excel, JSON, Parquet and Avro file under it, at any depth, is a
- * table, and files saved there later become tables without re-adding anything
+ * table, as is every table in a SQLite or DuckDB file under it, and files saved there later become tables without re-adding anything
  * (imports/folderCatalog.js walks the folder on each use). This only checks the
  * folder and reports what is in it now; nothing is read or imported.
  *
@@ -1380,7 +1380,7 @@ ipcMain.handle('file:register-folder', async (_event, { folderPath }) => {
   try {
     const folders = require('./imports/folderCatalog');
     if (!folders.isFolder(folderPath)) return { success: false, message: `Not a folder: ${folderPath}` };
-    const cat = folders.catalog(folderPath);
+    const cat = await folders.catalog(folderPath);
     return {
       success: true,
       root: cat.root,

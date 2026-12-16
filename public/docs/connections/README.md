@@ -35,18 +35,23 @@ it. A workbook contributes one table per sheet, and a `.duckdb` or
 
 A **Folder** connection (Local Files → Folder) points at a directory
 instead of a file. Every CSV, Excel, JSON, Parquet and Avro file under it,
-**including subfolders**, is a table, and files saved there later become
+**including subfolders**, is a table, so is every table inside a SQLite
+(`.sqlite`, `.sqlite3`, `.db`) or DuckDB (`.duckdb`) file, and files saved there later become
 tables without re-adding anything: the folder is listed again each time it
 is used. Nothing is imported.
 
 - **Table names** come from each file's path inside the folder:
   `sales/q3/invoices.csv` is `sales_q3_invoices`, a name that would start
   with a digit gets `t_` in front (`2026/q3.csv` → `t_2026_q3`), and each
-  sheet of a multi-sheet workbook is `<file>__<sheet>`. Names that collide
+  sheet of a multi-sheet workbook is `<file>__<sheet>`, and each table in
+  a database file is `<file>__<table>` (`shop.sqlite`'s `orders` →
+  `shop__orders`). Names that collide
   get `_2`, `_3`.
 - **Skipped**: hidden folders, `node_modules` and similar, symbolic links
   (never followed, so nothing outside the folder is reachable), Excel lock
-  files (`~$…`), database files, and files whose names look like
+  files (`~$…`), `.db` files that are not SQLite databases, a database
+  that cannot be opened (for example one another program has locked), and
+  files whose names look like
   credentials (`.env`, `secret`, `credential`, `password`, `api_key`…).
 - **Limits**: up to 5,000 files and 12 levels deep; past that the folder
   is listed only in part, and the connection says so.
