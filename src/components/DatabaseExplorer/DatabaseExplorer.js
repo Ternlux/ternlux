@@ -26,6 +26,7 @@ import ResultsPanel from './ResultsPanel';
 import { WorksheetTabs, Toolbar } from './WorksheetTabs';
 import { splitStatements, summarize } from './statements';
 import { collectTableRefs } from './completions';
+import { registerWorksheet } from '../../utils/worksheetBridge';
 
 /**
  * Typing is kept off the React render path: Monaco owns the buffer, and the
@@ -671,6 +672,24 @@ const DatabaseExplorer = ({ connection, onClose, onContextChange }) => {
       query: highlighted || activeSheet.sql,
     });
   }, [onContextChange, activeSheet, selection, dialect, activeSchema]);
+
+  // The assistant's insert_into_worksheet lands here (utils/worksheetBridge):
+  // as a block of its own in the open worksheet, for the user to Add or Delete.
+  // Unregistered when the explorer closes, so code that arrives after that is
+  // refused with a message instead of going nowhere.
+  useEffect(() => {
+    if (!activeSheet) return undefined;
+    return registerWorksheet({
+      connectionId,
+      connectionName: connection.name,
+      insert: (code) => {
+        const res = editorRef.current && editorRef.current.insertBlock
+          ? editorRef.current.insertBlock(code)
+          : { ok: false, error: 'The worksheet editor is not ready.' };
+        return res.ok ? { ...res, worksheet: activeSheet.name } : res;
+      },
+    });
+  }, [activeSheet && activeSheet.id, activeSheet && activeSheet.name, connectionId, connection.name]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Clear the reported context when the explorer goes away.
   useEffect(() => () => { if (onContextChange) onContextChange(null); }, [onContextChange]);

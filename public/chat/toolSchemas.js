@@ -40,8 +40,15 @@ const DOC_TOOLS = [
 const WORKFLOW_READ_TOOLS = [
   {
     name: 'list_workflows',
-    description: 'Summaries of every saved workflow: id, name, node count, last run.',
-    input_schema: { type: 'object', properties: {}, additionalProperties: false },
+    description: 'Summaries of saved workflows: id, name, description, node types, node count, last run. '
+      + 'Pass search to get only workflows whose name or description contains every word of it.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        search: { type: 'string', description: 'Optional words to match in the workflow name or description.' },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: 'get_workflow',
@@ -544,8 +551,34 @@ const WORKFLOW_SCHEMAS = [
  * @param {boolean} joinNeedsDestination  Focused Join has no destination yet.
  * @returns {Array} Tool schemas, always including final_answer.
  */
-function toolsForTurn(agentMode, buildToolName = null, joinNeedsDestination = false) {
+/**
+ * Offered to the main agent only while the Data Explorer is open on the
+ * focused connection. The code goes into the open worksheet as a block of its
+ * own for the user to Add or Delete; it is not run.
+ */
+const WORKSHEET_INSERT_SCHEMA = {
+  name: 'insert_into_worksheet',
+  description: 'Put code into the Data Explorer worksheet the user has open, for THEM to review and run: '
+    + 'SQL for a SQL connection, or a MongoDB shell / JSON query for a document store. Use it whenever you write '
+    + 'code the user should run in the worksheet, instead of only pasting it in your answer. It goes in as its own '
+    + 'block after the statement the cursor is in, highlighted, with Add and Delete buttons; it never replaces or '
+    + 'edits what is already there, and it does not run. Write it in the worksheet\'s language and dialect, with '
+    + 'real table and column names (check them with get_columns first). One complete statement or a short set of '
+    + 'statements; no markdown fences. Fails if the user closed the explorer — then say so and give the code in '
+    + 'your answer instead.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      code: { type: 'string', description: 'The code itself, with no markdown fences.' },
+    },
+    required: ['code'],
+    additionalProperties: false,
+  },
+};
+
+function toolsForTurn(agentMode, buildToolName = null, joinNeedsDestination = false, { explorerOpen = false } = {}) {
   const base = agentMode === 'workflow' ? [...WORKFLOW_SCHEMAS] : [...MAIN_SCHEMAS];
+  if (agentMode !== 'workflow' && explorerOpen) base.push(WORKSHEET_INSERT_SCHEMA);
   // Only the focused node type's builder is offered, mirroring focusedBuildTool.
   if (agentMode !== 'workflow' && buildToolName) {
     base.push(buildToolSchema(buildToolName), NODE_CONTEXT_SCHEMA);
@@ -558,6 +591,7 @@ function toolsForTurn(agentMode, buildToolName = null, joinNeedsDestination = fa
 module.exports = {
   toolsForTurn,
   FINAL_ANSWER_TOOL,
+  WORKSHEET_INSERT_SCHEMA,
   MAIN_SCHEMAS,
   WORKFLOW_SCHEMAS,
 };

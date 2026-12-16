@@ -413,6 +413,17 @@ const ConnectionsTab = ({
     // answer about the query on screen. A highlighted fragment replaces the
     // whole sheet — that selection is almost always what the question is about.
     const lines = [`${focusedConnection.dbType || 'unknown'} · ${focusedConnection.connectionType || ''}`.trim()];
+    // Open explorer = the assistant may put code into the worksheet
+    // (insert_into_worksheet), even when the worksheet is still empty.
+    const explorerOpen = !!(explorerConnection && explorerQuery);
+    if (explorerOpen) {
+      lines.push(
+        '',
+        `The Data Explorer is open on this connection (worksheet "${explorerQuery.worksheetName}", `
+          + `${explorerQuery.language === 'json' ? 'MongoDB shell / JSON' : 'SQL'}). `
+          + 'Code the user should run there goes in with insert_into_worksheet.',
+      );
+    }
     if (explorerQuery && explorerQuery.query && explorerQuery.query.trim()) {
       const fence = explorerQuery.language === 'json' ? 'json' : 'sql';
       const body = explorerQuery.query.length > EXPLORER_CONTEXT_LIMIT
@@ -436,6 +447,7 @@ const ConnectionsTab = ({
       id: focusedConnectionId,
       name: focusedConnection.name,
       summary: lines.filter((l) => l !== null).join('\n'),
+      ...(explorerOpen ? { explorerOpen: true, explorerLanguage: explorerQuery.language || 'sql' } : {}),
     });
     // Keyed on the id and the explorer's worksheet so re-renders that change
     // neither don't re-report.

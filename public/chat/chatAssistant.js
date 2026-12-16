@@ -41,6 +41,7 @@ const savedValues = (helpers) => {
 const fileTools = require('./fileTools');
 // run_query on Google Sheets, through a local copy kept in app data.
 const sheetQuery = require('./sheetQuery');
+const shortIds = require('./shortIds');
 const readOnlyQuery = require('./readOnlyQuery');
 // The same ~4-chars-per-token heuristic the trimmer budgets with. Imported
 // rather than re-derived so "1000 tokens" means the same thing here as it does
@@ -673,10 +674,19 @@ const SHARED_TOOLS = {
   async read_doc(_ctx, args) {
     return { path: args.path, content: readDoc(args.path) };
   },
-  async list_workflows({ getDb }) {
+  async list_workflows({ getDb }, args = {}) {
     const db = getDb('workflows');
     const rows = await db.findAsync({});
-    return rows.map(summarizeWorkflow);
+    const all = rows.map(summarizeWorkflow);
+    // Optional name/description filter: when the snapshot lists only some
+    // workflows, this is how the model finds one by name without pulling the
+    // whole list into a small context window.
+    const terms = String(args.search || '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (!terms.length) return all;
+    return all.filter((w) => {
+      const text = `${w.name || ''} ${w.description || ''}`.toLowerCase();
+      return terms.every((t) => text.includes(t));
+    });
   },
   async get_workflow({ getDb }, args) {
     if (!args.id) throw new Error('id is required');
@@ -2088,8 +2098,37 @@ function focusedNodeParams(targetNode, buildToolName, connections = []) {
  * tool here — it records the request + workflowId on a fresh
  * workflowSession and signals the renderer to switch to 'workflow' mode.
  */
+const WORKSHEET_INSERT_TOOL = 'insert_into_worksheet';
+
+/** Is the Data Explorer open on the connection in focus? (ConnectionsTab sets it.) */
+const explorerIsOpen = (activeContext) => !!(activeContext
+  && activeContext.kind === 'connection'
+  && activeContext.explorerOpen);
+
+/**
+ * insert_into_worksheet — hand the code back for the chat panel to put into
+ * the open worksheet (src/utils/worksheetBridge.js). Nothing is inserted or
+ * run here: the worksheet lives in the renderer, which replaces this result
+ * with what actually happened (added, or why not) before the model's next step.
+ */
+function insertIntoWorksheetTool(ctx, args) {
+  const ac = ctx.activeContext;
+  if (!explorerIsOpen(ac)) {
+    throw new Error('insert_into_worksheet is not available — the Data Explorer is not open. Give the code in your answer instead.');
+  }
+  const code = String(args.code || '').replace(/^\s*```[\w-]*\s*\n?|\n?```\s*$/g, '').trim();
+  if (!code) throw new Error('code is required');
+  return {
+    pending: true,
+    connection: ac.name || null,
+    __worksheetInsert: { connectionId: ac.id || null, connectionName: ac.name || null, language: ac.explorerLanguage || 'sql', code },
+  };
+}
+
 async function runMainTool(name, args, ctx) {
-  args = args || {};
+  // The snapshot names connections and workflows by short id (c1, w1…); swap
+  // those back for the real ids before any tool sees them.
+  args = shortIds.resolveArgs(args || {});
   // The focused-node build tool is allowed in addition to the static set, but
   // ONLY when it matches the node currently in focus (ctx.buildToolName).
   if (BUILD_TOOL_NAMES.has(name)) {
@@ -2112,6 +2151,8 @@ async function runMainTool(name, args, ctx) {
     }
     return addNodeContextTool(ctx, args);
   }
+  // Offered only while the Data Explorer is open on the focused connection.
+  if (name === WORKSHEET_INSERT_TOOL) return insertIntoWorksheetTool(ctx, args);
   if (!MAIN_TOOLS.has(name)) throw new Error(`Unknown tool for main agent: ${name}`);
 
   if (SHARED_TOOLS[name]) return SHARED_TOOLS[name](ctx, args);
@@ -2870,6 +2911,45 @@ function extractFirstJsonObject(s) {
   return null;
 }
 
+/**
+ * Mend the commonest slip text-mode models make in a JSON reply: a closing
+ * bracket too many or too few — easy to lose count in a nested MongoDB query
+ * object. Closers that match nothing open are dropped, and closers still
+ * missing at the end are added. Strings are left alone. Returns null when
+ * there is no object to mend.
+ */
+function repairBrackets(text) {
+  const start = text.indexOf('{');
+  if (start < 0) return null;
+  const pairs = { '}': '{', ']': '[' };
+  const stack = [];
+  let out = '';
+  let inString = false;
+  let escape = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; out += ch; continue; }
+    if (ch === '{' || ch === '[') { stack.push(ch); out += ch; continue; }
+    if (ch === '}' || ch === ']') {
+      if (stack.length && stack[stack.length - 1] === pairs[ch]) { stack.pop(); out += ch; }
+      // else: a closer with nothing to close — drop it.
+      if (!stack.length) return out; // the object is complete; ignore any prose after it
+      continue;
+    }
+    out += ch;
+  }
+  if (inString) return null;
+  while (stack.length) out += stack.pop() === '{' ? '}' : ']';
+  return out;
+}
+
 function parseModelJson(raw) {
   if (!raw) throw new Error('Empty model response');
   const first = extractFirstJsonObject(raw.trim());
@@ -2877,6 +2957,10 @@ function parseModelJson(raw) {
   try {
     return JSON.parse(s);
   } catch (err) {
+    const mended = repairBrackets(raw.trim());
+    if (mended) {
+      try { return JSON.parse(mended); } catch (_) { /* fall through to the error below */ }
+    }
     // Distinguish "no JSON object at all" (a plain prose reply — common with
     // OpenAI-compatible providers that ignore the JSON-only instruction) from
     // "a JSON object was present but malformed/truncated". Callers can recover
@@ -3011,17 +3095,105 @@ async function buildSnapshot(getDb, helpers) {
 
   const [workflows, recentExecs] = await Promise.all([
     wfDb.findAsync({}).then((r) => r.map(summarizeWorkflow)),
-    exDb.findAsync({}).sort({ startedAt: -1, createdAt: -1 }).limit(10)
+    // Records store startTime (see summarizeExecution); startedAt / createdAt
+    // are older names, kept as tie-breakers for records that predate it.
+    // Sorting on those alone returned runs in file order, not newest first.
+    exDb.findAsync({}).sort({ startTime: -1, startedAt: -1, createdAt: -1 }).limit(SNAPSHOT_RECENT_RUNS)
       .then((r) => r.map(summarizeExecution)),
   ]);
 
-  return {
+  // Short ids (c1, w1…) in place of the real ones, which cost 8–25 tokens each.
+  // Newest workflows first, so a fresh workspace gets its low numbers there.
+  // Tool calls map them back (shortIds.resolveArgs in runMainTool).
+  const wf = (id) => shortIds.shortId('workflow', id);
+  const snapshot = fitSnapshot({
     workflowCount: workflows.length,
-    workflows: workflows,
+    workflows: [...workflows].sort((a, b) => updatedTime(b) - updatedTime(a))
+      .map((w) => ({ ...w, id: wf(w.id) })),
     connectionCount: helpers.connections.length,
-    connections: helpers.connections.map(summarizeConnection),
-    recentExecutions: recentExecs,
-  };
+    connections: helpers.connections.map(summarizeConnection)
+      .map((c) => ({ ...c, id: shortIds.shortId('connection', c.id) })),
+    recentExecutions: recentExecs.map((e) => ({ ...e, workflowId: wf(e.workflowId) })),
+  });
+  shortIds.save();
+  return snapshot;
+}
+
+// Runs in the snapshot: enough to answer "did it run / what failed last?";
+// list_executions has the rest.
+const SNAPSHOT_RECENT_RUNS = 5;
+
+// The snapshot is part of every main-chat system prompt, so its size is paid on
+// every turn, and nothing downstream trims a system prompt: a workspace with a
+// few hundred workflows used to make it ~95k characters, more than a local
+// model's whole context window. Past this budget it falls back to outlines, in
+// steps, least loss first. Full detail always stays one tool call away.
+const SNAPSHOT_BUDGET_CHARS = 16000;
+
+const SNAPSHOT_OUTLINE_NOTE = 'Shortened to fit the prompt: workflows show only id, name and nodeCount, '
+  + 'most recently updated first. Call list_workflows (with search to find one by name) for descriptions '
+  + 'and node types, get_workflow for contents.';
+const SNAPSHOT_CONNECTIONS_NOTE = 'Connections show only id, name, dbType and how many tables were '
+  + 'recorded. Call list_connections or get_tables for the table names.';
+
+const workflowOutline = (w) => ({ id: w.id, name: w.name, nodeCount: w.nodeCount });
+
+function connectionOutline(c) {
+  const out = { id: c.id, name: c.name, dbType: c.dbType };
+  if (Array.isArray(c.tables)) out.tableCount = c.tables.length;
+  if (c.folder) out.folder = true;
+  return out;
+}
+
+const updatedTime = (w) => new Date(w.updatedAt || w.lastExecuted || 0).getTime() || 0;
+
+/**
+ * The richest form of the snapshot that fits `budget` characters of JSON:
+ *   1. as built, when it fits
+ *   2. workflows as outlines (no description, nodeTypes or dates)
+ *   3. connections as outlines too (table count instead of table names)
+ *   4. only the most recently updated workflow outlines that fit, with a count
+ *      of the rest — the model is told they exist and how to find them
+ */
+function fitSnapshot(full, budget = SNAPSHOT_BUDGET_CHARS) {
+  const size = (o) => JSON.stringify(o).length;
+  if (size(full) <= budget) return full;
+
+  const workflows = [...full.workflows].sort((a, b) => updatedTime(b) - updatedTime(a)).map(workflowOutline);
+  const shaped = (notes, wfs, conns, omitted = 0) => ({
+    detail: 'outline',
+    note: notes.join(' '),
+    workflowCount: full.workflowCount,
+    ...(omitted ? { workflowsListed: wfs.length, workflowsOmitted: omitted } : {}),
+    workflows: wfs,
+    connectionCount: full.connectionCount,
+    connections: conns,
+    recentExecutions: full.recentExecutions,
+  });
+
+  let snap = shaped([SNAPSHOT_OUTLINE_NOTE], workflows, full.connections);
+  if (size(snap) <= budget) return snap;
+
+  const notes = [SNAPSHOT_OUTLINE_NOTE, SNAPSHOT_CONNECTIONS_NOTE];
+  const connections = full.connections.map(connectionOutline);
+  snap = shaped(notes, workflows, connections);
+  if (size(snap) <= budget) return snap;
+
+  const omittedNote = (n) => `Only the ${n} most recently updated workflows are listed; `
+    + `${workflows.length - n} more exist. A workflow missing here is NOT evidence it does not exist: `
+    + 'call list_workflows with search before saying so.';
+  // Sizes the frame with the widest numbers it will carry, so the result stays
+  // under budget whatever count ends up in the note.
+  let used = size(shaped([...notes, omittedNote(workflows.length)], [], connections, workflows.length));
+  const kept = [];
+  for (const w of workflows) {
+    const n = size(w) + 1; // the comma
+    if (used + n > budget) break;
+    kept.push(w);
+    used += n;
+  }
+  if (kept.length === workflows.length) return snap;
+  return shaped([...notes, omittedNote(kept.length)], kept, connections, workflows.length - kept.length);
 }
 
 function formatContext(activeContext) {
@@ -3908,6 +4080,9 @@ async function runStep({
       toolMode: useTools,
       docIndex, readme, contextSummary, snapshot, systemContext, contextOutline,
       contextUnsaved: contextIsUnsavedWorkflow(activeContext),
+      // insert_into_worksheet is described in the prompt (for text-mode
+      // providers) only while the Data Explorer is open, as it is offered.
+      explorerOpen: explorerIsOpen(activeContext),
       maxActions: MAX_ACTIONS_PER_STEP,
       // Only these connections are listed as join destinations — the prompt
       // offers nothing set_join_destination would refuse.
@@ -4018,7 +4193,9 @@ async function runStep({
         systemPrompt,
         promptMeta: prompt.meta,
         turns: toolTurns,
-        tools: toolsForTurn(agentMode, buildToolName, joinNeedsDestination(targetNode)),
+        tools: toolsForTurn(agentMode, buildToolName, joinNeedsDestination(targetNode), {
+          explorerOpen: explorerIsOpen(activeContext),
+        }),
         provider,
         onTrim,
       });
@@ -4550,6 +4727,10 @@ async function refreshPresentation({ presentation, helpers, getDb = null }) {
 
 module.exports = {
   _mcpWriteWarning: mcpWriteWarning,
+  _runMainTool: runMainTool,
+  _fitSnapshot: fitSnapshot,
+  _buildSnapshot: buildSnapshot,
+  _parseModelJson: parseModelJson,
   refreshPresentation,
   _schemaForBrief: schemaForBrief,
   runReadOnlyQuery,

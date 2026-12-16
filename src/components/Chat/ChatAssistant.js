@@ -7,6 +7,7 @@ import { loadJoinDestinations, hasJoinDestination } from '../Workflows/joinDesti
 // One hue per node type, decided by the canvas cards — see NODE_COLORS.
 import { NODE_COLORS, targetIsSourceWarning } from '../Workflows/nodes/nodeCardShared';
 import { hasRequiredInputs, nodeRequirementMessage } from '../../utils/workflowUtils';
+import { insertIntoWorksheet } from '../../utils/worksheetBridge';
 
 // Must equal MAX_STEPS_PER_QUESTION in public/chat/prompts.js, which quotes it to
 // the model (the renderer cannot import from public/). Sent with every step, so
@@ -864,6 +865,40 @@ const AgentChip = ({ label, onClear, disabled }) => (
 const HELD_BACK = /^Not run: an earlier call in this step is waiting for the user to approve/;
 const HELD_BACK_SETTLED = 'Not run: it was held back while an earlier call in this step waited for the user to approve its code. That approval is now settled and its result is in this step. Call this again now if you still need it — there is nothing left for the user to approve.';
 
+// insert_into_worksheet's outcome in the chat history: where the code went
+// (or why it didn't), and the code itself.
+const WorksheetInsertNote = ({ insert }) => {
+  const [open, setOpen] = useState(!insert.ok);
+  return (
+    <div style={{
+      marginTop: 6, padding: '6px 8px', borderRadius: 5,
+      background: insert.ok ? '#f0fdf4' : '#fef2f2',
+      border: `1px solid ${insert.ok ? '#bbf7d0' : '#fecaca'}`,
+      fontSize: 11.5, color: insert.ok ? '#166534' : '#991b1b',
+    }}>
+      <div>
+        {insert.ok
+          ? `Added to worksheet "${insert.worksheet}"${insert.lines ? ` (lines ${insert.lines[0]}–${insert.lines[1]})` : ''} — Add or Delete it there.`
+          : insert.error}
+      </div>
+      <button type="button" onClick={() => setOpen((v) => !v)}
+        style={{
+          marginTop: 3, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
+          color: C.muted, fontFamily: MONO, fontSize: 9.5, letterSpacing: '0.06em', textTransform: 'uppercase',
+        }}>
+        {open ? '› Hide code' : '› Show code'}
+      </button>
+      {open && (
+        <pre style={{
+          margin: '4px 0 0', padding: '6px 7px', background: '#fff', border: `1px solid ${C.border}`,
+          borderRadius: 3, fontFamily: MONO, fontSize: 10.5, lineHeight: 1.5, color: C.text,
+          whiteSpace: 'pre-wrap', maxHeight: 220, overflow: 'auto',
+        }}>{insert.code}</pre>
+      )}
+    </div>
+  );
+};
+
 const ApprovalPanel = ({ approval, live, onApprove, onDecline, approveLabel = 'Run this code', note = 'Runs locally and read-only. Sending a new message cancels it.' }) => {
   // Collapsed by default. The explanation is what the approval decision turns
   // on; the source is there for whoever wants to read it before allowing the
@@ -1256,6 +1291,9 @@ const StepBubble = ({ m, activeApprovalMsgId, onApproveCode, onDeclineCode }) =>
         )}
         {Array.isArray(m.actions) && m.actions.map((a, i) => (
           <ActionLine key={i} action={a} />
+        ))}
+        {Array.isArray(m.worksheetInserts) && m.worksheetInserts.map((w, i) => (
+          <WorksheetInsertNote key={`ws-${i}`} insert={w} />
         ))}
         {m.approval && (
           <ApprovalPanel
@@ -4689,6 +4727,43 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
         //
         //   message    — the step bubble. Keeps the full response as returned,
         //     including anything display-only.
+        // ── insert_into_worksheet: the code goes in here, in the renderer ──
+        //
+        // The main process only handed the code back; the worksheet is in
+        // this window. Put it in (or find out why not — the explorer may have
+        // closed while the model was writing), then replace the call's result
+        // with what happened, so the model's next step and the chat history
+        // both see the real outcome.
+        const isInsert = (a) => !!(a && a.ok && a.result && a.result.__worksheetInsert);
+        // resp.actions (the bubble) and resp.step.actions (what the model
+        // replays) are separate copies of the same calls: insert once per call,
+        // then write the k-th outcome onto the k-th call in each list.
+        const insertSource = (resp.step?.actions || resp.actions || []).filter(isInsert);
+        const worksheetInserts = insertSource.map((a) => ({
+          ...insertIntoWorksheet(a.result.__worksheetInsert),
+          code: a.result.__worksheetInsert.code,
+        }));
+        if (worksheetInserts.length) {
+          for (const list of [resp.step?.actions, resp.actions]) {
+            let k = 0;
+            for (const a of list || []) {
+              if (!isInsert(a)) continue;
+              const out = worksheetInserts[k++];
+              if (!out) continue;
+              if (out.ok) {
+                a.result = {
+                  added: true, worksheet: out.worksheet, lines: out.lines,
+                  note: 'It is in the worksheet as its own highlighted block; the user decides to Add or Delete it. It has not been run.',
+                };
+              } else {
+                a.ok = false;
+                delete a.result;
+                a.error = `${out.error} Tell the user, and give the code in your answer instead.`;
+              }
+            }
+          }
+        }
+
         if (resp.step) {
           scratchpad.push({
             index: resp.step.index ?? scratchpad.length + 1,
@@ -4731,7 +4806,7 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
         // how the answer was reached.
         const thinking = typeof resp.thinking === 'string' ? resp.thinking.trim() : '';
         let stepMsgId = null;
-        if (hasActions || approval || thinking) {
+        if (hasActions || approval || thinking || worksheetInserts.length) {
           stepMsgId = appendMessage({
             role: 'assistant', kind: 'step', ts: nowTs(),
             stepIndex: resp.step?.index ?? scratchpad.length,
@@ -4739,6 +4814,7 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
             ...(thinking ? { thinking } : {}),
             actions: resp.actions,
             ...(approval ? { approval } : {}),
+            ...(worksheetInserts.length ? { worksheetInserts } : {}),
           });
         }
 
