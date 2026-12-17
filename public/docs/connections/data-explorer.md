@@ -171,7 +171,10 @@ The result area reports how many rows came back, then renders them as a
 grid, or as formatted JSON for document results and rows holding nested
 objects — you can switch between the two, and it picks the sensible
 default for the result in hand. Nulls are shown as a distinct `NULL`
-rather than an empty cell. You can select and copy cells, inspect a
+rather than an empty cell. Drag a column header's right edge to make the
+column wider or narrower; the width holds while you re-run a statement
+that returns the same columns, and a result with different columns starts
+fresh. You can select and copy cells, inspect a
 focused cell or a whole row, and export the result as CSV or JSON. A
 result can be pinned, so later runs happen behind it instead of
 replacing it.
@@ -204,6 +207,14 @@ statements you write here and the rows they return are not sent to any AI
 provider. The one exception is deliberate and visible: while the Explorer
 is open, the worksheet you are looking at is offered to the chat
 assistant as context, so you can ask about the query in front of you.
+
+The assistant can also write code **into** that worksheet. When you ask it
+for a query while the Explorer is open, it can insert the statement as a
+block of its own after the statement your cursor is in, highlighted, with
+**Add** (keep it) and **Delete** (remove it) buttons. It never replaces or
+edits what you wrote, and it never runs the statement: running it is still
+your click. If you closed the Explorer, or it is open on another
+connection, the assistant gives the code in its answer instead.
 
 ## Related
 

@@ -50,7 +50,11 @@ is used. Nothing is imported.
 - **Skipped**: hidden folders, `node_modules` and similar, symbolic links
   (never followed, so nothing outside the folder is reachable), Excel lock
   files (`~$…`), `.db` files that are not SQLite databases, a database
-  that cannot be opened (for example one another program has locked), and
+  that cannot be opened (for example one another program has locked),
+  files stored in the cloud but not downloaded to this computer (an iCloud
+  Drive, OneDrive or Dropbox placeholder on macOS; reading one would wait
+  for the download, so it is listed as unreadable with the reason instead,
+  and works once you download it in Finder), and
   files whose names look like
   credentials (`.env`, `secret`, `credential`, `password`, `api_key`…).
 - **Limits**: up to 5,000 files and 12 levels deep; past that the folder
@@ -71,6 +75,22 @@ changing what reads it — which is why a CSV, a workbook and a SQLite
 database all browse, query and join the same way. A LanceDB directory is
 the exception: it is a vector store and is read through the vector
 skill.
+
+## DuckDB version
+
+The engine is **DuckDB 2.0**, set up to behave like DuckDB 1.x where 2.0
+changed defaults, so SQL and files from earlier versions keep working:
+
+- **Files stay readable by DuckDB 1.x.** A `.duckdb` file Ternlux creates
+  is written in the 1.5 storage format, and an existing file keeps the
+  format it already has. Files written by DuckDB 2.0 itself can be read too.
+- **List lambdas**: both `lambda x: x + 1` (the 2.0 form, which the
+  assistant writes) and the older `x -> x + 1` work.
+- **Integer division and modulo by zero** (`//`, `%`) return `NULL`, as
+  before, rather than an error. `/` by zero returns `Infinity`.
+- **Regex operator**: `~` must match the whole string; `regexp_matches()`
+  matches anywhere in it.
+- A column created from an untyped `NULL` is an `INTEGER`, as in 1.x.
 
 ## How forms are built
 

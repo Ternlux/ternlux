@@ -24,6 +24,14 @@ node types that have no form of their own.
   JavaScript function for logic a single query can't express (per-row AI
   calls, embeddings, orchestrating several sources, an authenticated API
   call). These compute an answer to show you; they do not save anything.
+  An [MCP server connection](../plugins/connectors/mcp-server.md) is used
+  the same way: the assistant lists the server's tools (`list_mcp_tools`),
+  then writes a function that calls the ones it needs.
+- **Write into your Data Explorer worksheet** — with the
+  [Data Explorer](../connections/data-explorer.md) open, the assistant can
+  put the query it wrote into your worksheet as its own block, for you to
+  keep (**Add**) or remove (**Delete**) and run yourself. It never edits
+  what you wrote and never runs it.
 - **Chart results** — when a result reads better as a picture, the answer
   can include visuals (bar, line, pie, scatter, KPI, or a table) built
   from the rows it just fetched. Anything that would otherwise be a
@@ -196,6 +204,11 @@ and its explanation, and nothing runs until you approve it. On approval
 the function runs with read-only data access and the real result is
 replayed to the model, so it never reasons about code it only intended to
 run. Declining drops the function.
+
+Every approved run is logged in the **Executions** tab as a JavaScript run
+(trigger: Assistant), with the code that ran and each request it made.
+Values saved on your connections are shown as `[redacted]` there. See
+[Execution log](../architecture/execution-log.md#javascript-runs).
 
 ## Reading large results safely
 

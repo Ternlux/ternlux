@@ -45,6 +45,14 @@ then Claude, then Gemini, then any configured OpenAI-compatible provider.
 If no provider has a key, the call returns an error and the assistant
 tells you to set one up.
 
+You don't need a provider to use Ternlux. On the first-launch setup
+screen, **Skip for now** takes you into the app without one (so does
+choosing *MCP server only*, where an outside AI app does the thinking).
+Connections, the Data Explorer, workflows, dashboards and the MCP server
+all work; the chat panel shows how to add a provider, which you can do any
+time in **Settings → AI Provider**. The choice is remembered, so the setup
+screen doesn't come back on the next launch.
+
 ## Default models
 
 When the caller doesn't pin a model, Ternlux uses a sensible default per

@@ -67,6 +67,9 @@ popup has **Refresh** and a **⋮** menu with:
 
 - **Present.** The cover first, then one section per screen. Use the arrow
   keys to move and Esc to leave.
+- **Export PDF.** Saves the whole dashboard as a PDF, laid out at page width
+  with every section and chart. You choose where the file goes. Desktop app
+  only.
 - **Delete.** In the Dashboards tab it deletes the saved dashboard; in the chat
   it removes the dashboard from that conversation (a saved copy stays).
 
