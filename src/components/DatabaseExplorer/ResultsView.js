@@ -56,6 +56,19 @@ const COL_DRAG_MIN = 40;   // narrowest a column can be dragged to
 const CHAR_W = 6.7;        // ~1ch at 11.5px in this monospace face
 const WIDTH_SAMPLE = 150;  // rows sampled to size columns
 
+// Dragged widths by column set, kept outside the grid: the results panel shows
+// "Running…" in place of the grid while a statement runs, which unmounts it, so
+// widths held only in its state were lost on every re-run. Bounded to the most
+// recent column sets.
+const DRAGGED_WIDTHS = new Map();
+const DRAGGED_WIDTHS_MAX = 30;
+function rememberDragged(key, widths) {
+  DRAGGED_WIDTHS.delete(key);
+  if (!widths || Object.keys(widths).length === 0) return;
+  DRAGGED_WIDTHS.set(key, widths);
+  if (DRAGGED_WIDTHS.size > DRAGGED_WIDTHS_MAX) DRAGGED_WIDTHS.delete(DRAGGED_WIDTHS.keys().next().value);
+}
+
 const gridStyles = {
   scroller: { flex: 1, overflow: 'auto', background: C.bg, minHeight: 0, position: 'relative' },
   gutterHead: {
@@ -213,10 +226,12 @@ export const Grid = ({ result, onOpenRow, openRow, selection, onSelect }) => {
 
   const measured = useMemo(() => measureWidths(columns, allRows), [columns, allRows]);
   // Widths the user dragged, by column name. A new column set starts fresh;
-  // new rows for the same columns keep what was dragged.
-  const [dragged, setDragged] = useState({});
+  // new rows for the same columns keep what was dragged, including after the
+  // grid is remounted by a re-run (see DRAGGED_WIDTHS).
   const columnKey = columns.map((c) => c.name).join('\u0000');
-  useEffect(() => { setDragged({}); }, [columnKey]);
+  const [dragged, setDragged] = useState(() => DRAGGED_WIDTHS.get(columnKey) || {});
+  useEffect(() => { setDragged(DRAGGED_WIDTHS.get(columnKey) || {}); }, [columnKey]);
+  useEffect(() => { rememberDragged(columnKey, dragged); }, [dragged]); // eslint-disable-line react-hooks/exhaustive-deps
   const widths = useMemo(
     () => columns.map((c, i) => (dragged[c.name] != null ? dragged[c.name] : measured[i])),
     [columns, measured, dragged],
