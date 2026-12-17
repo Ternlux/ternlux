@@ -162,10 +162,14 @@ function isCloudOnly(st) {
 
 /**
  * Every catalog file under `root`, depth-first, with stats. Cloud placeholders
- * (isCloudOnly) are returned apart, in `cloudOnly`.
+ * (isCloudOnly) are returned apart, in `cloudOnly`. `accept(name)` picks the
+ * files (data files by default; chat/codeFiles walks for code), and `skipDirs`
+ * adds folder names to leave out.
  * @returns {{ files: Array<{path, rel, name, size, mtimeMs}>, truncated: boolean, skippedDirs: number }}
  */
-function walk(root, { maxFiles = MAX_FILES, maxDepth = MAX_DEPTH } = {}) {
+function walk(root, {
+  maxFiles = MAX_FILES, maxDepth = MAX_DEPTH, accept = isCatalogFile, skipDirs = null,
+} = {}) {
   const files = [];
   const cloudOnly = [];
   let truncated = false;
@@ -182,12 +186,12 @@ function walk(root, { maxFiles = MAX_FILES, maxDepth = MAX_DEPTH } = {}) {
       // Not followed: a link can point anywhere, including outside the folder.
       if (e.isSymbolicLink()) continue;
       if (e.isDirectory()) {
-        if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue;
+        if (e.name.startsWith('.') || SKIP_DIRS.has(e.name) || (skipDirs && skipDirs.has(e.name))) continue;
         if (depth + 1 > maxDepth) { truncated = true; continue; }
         stack.push({ dir: full, depth: depth + 1 });
         continue;
       }
-      if (!e.isFile() || !isCatalogFile(e.name)) continue;
+      if (!e.isFile() || !accept(e.name)) continue;
       if (files.length >= maxFiles) { truncated = true; break; }
       let st;
       try { st = fs.statSync(full); } catch { continue; }
@@ -313,6 +317,6 @@ function summarize(cat) {
 }
 
 module.exports = {
-  isFolder, catalog, schemaOf, databaseKind, whyUnreadable, isCloudOnly, tablesNamedIn, sanitizeName, summarize, isCatalogFile, resolveTable,
+  isFolder, catalog, walk, isSecretName: (name) => SECRET_NAME.test(name), schemaOf, databaseKind, whyUnreadable, isCloudOnly, tablesNamedIn, sanitizeName, summarize, isCatalogFile, resolveTable,
   MAX_FILES, MAX_DEPTH,
 };

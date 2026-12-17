@@ -21,6 +21,7 @@ const path = require('path');
 const duck = require('../duckdb');
 const folders = require('../imports/folderCatalog');
 const sheetCopies = require('../imports/sheetCopies');
+const codeFiles = require('./codeFiles');
 
 const FIND_LIMIT = 50;
 const FIND_SCHEMA_READS = 200;       // files whose columns find_files may read for a `column` filter
@@ -172,7 +173,10 @@ const where = (t) => ({
  * find_files { connection?, name?, format?, modified_after?, modified_before?, column?, limit? }
  * Newest first. `column` reads each candidate's columns (cached per file version).
  */
-async function findFiles(connections, args = {}) {
+async function findFiles(connections, args = {}, { code = true } = {}) {
+  // A code format or a code-file pattern ("*.py") lists scripts, not tables.
+  // Off for the MCP server, which offers data files only.
+  if (code && codeFiles.wantsCode(args)) return codeFiles.findCode(connections, args, nameMatcher);
   const { tables, sources } = await localTables(connections, args);
   if (sources.length === 0) {
     return { matches: [], total: 0, note: 'The user has no folder or local file connections. Suggest adding a folder connection.' };
@@ -214,7 +218,9 @@ async function findFiles(connections, args = {}) {
  * columns whose names contain `column`. Bounded by table count, a time budget
  * and the match limit; says which bound stopped it.
  */
-async function searchFiles(connections, args = {}) {
+async function searchFiles(connections, args = {}, { savedValues = [], code = true } = {}) {
+  // In code files the search is line by line, like grep.
+  if (code && codeFiles.wantsCode(args)) return codeFiles.grepCode(connections, args, nameMatcher, { savedValues });
   const text = String(args.text ?? '').trim();
   if (!text) throw new Error('text is required');
   const { tables, sources } = await localTables(connections, args);
@@ -281,4 +287,9 @@ async function searchFiles(connections, args = {}) {
   };
 }
 
-module.exports = { findFiles, searchFiles, nameMatcher, localTables };
+/** read_file — a code or text file in a folder connection (chat/codeFiles). */
+function readFile(connections, args = {}, opts = {}) {
+  return codeFiles.readCode(connections, args, opts);
+}
+
+module.exports = { findFiles, searchFiles, readFile, nameMatcher, localTables };

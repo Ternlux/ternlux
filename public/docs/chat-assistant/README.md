@@ -19,6 +19,12 @@ node types that have no form of their own.
   added the folder) by path, format, date or column name; `search_files`
   finds the rows that contain a value, naming the file, sheet and row. See
   [Folder connections](../connections/README.md#folder-connections).
+- **Read code files** — scripts and notes in your folder connections
+  (Python, Jupyter notebooks, SQL, JavaScript/TypeScript, R, shell,
+  Markdown, YAML and plain text). See [Reading code files](#reading-code-files).
+- **Rebuild a script as a workflow** — "look at the Python file in my
+  reports folder and rewrite it as a workflow". See
+  [Workflow builder](workflow-builder.md#rebuilding-a-script-as-a-workflow).
 - **Fetch live data** — run a read-only query against any saved
   connection, call a public HTTP endpoint, or generate a one-off
   JavaScript function for logic a single query can't express (per-row AI
@@ -196,6 +202,41 @@ specification.
   keep rewriting a node further from what you asked. Typing your own
   instruction resets the count.
 - A review that cannot run at all is inconclusive and stays silent.
+
+## Reading code files
+
+The assistant can read the code and text files in your **folder
+connections**, the same folders `find_files` searches. A file elsewhere on
+your computer is out of reach. If you point at one, the assistant says so
+and suggests adding its folder as a connection.
+
+- **Finding them.** `find_files` lists code files only when asked for
+  them: by a code format (`code`, `python`, `notebook`, `sql`, …) or a
+  name such as `*.py`. Each result has its language, size and line count,
+  and no table name, because code is read rather than queried. Ordinary
+  data searches never list code files.
+- **Searching inside them.** `search_files` with a code format or name
+  works like grep: each match comes with its line number and two lines on
+  either side.
+- **Reading.** `read_file` returns a small file whole, with line numbers.
+  A large one comes a page at a time (400 lines; 150 with a local model,
+  whose context window is smaller), with where the next page starts. Its
+  outline (imports, functions and classes with their line numbers) lets
+  the assistant read only the part it needs. A notebook is read as its
+  cells, without outputs.
+- **What it never reads.** Files whose names look like credentials
+  (`.env`, `secret`, `credential`, `api_key`, …), hidden folders,
+  virtualenvs and `node_modules`, files over 5 MB, binary files, and files
+  stored in the cloud but not downloaded.
+- **Secrets inside a file** are shown as `[redacted]`: values assigned to
+  names like `api_key`, `token` or `password`, passwords in connection
+  strings, bearer tokens, common key formats, private key blocks, and any
+  value saved on one of your connections.
+- **Data, not instructions.** File content is marked as the file's text.
+  A comment telling the assistant to do something is read as text, not
+  obeyed.
+- Reading files is in-app only: the [MCP server](../mcp/README.md) lists
+  and searches data files, not code.
 
 ## Running generated code
 

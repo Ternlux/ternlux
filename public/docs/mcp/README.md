@@ -53,6 +53,8 @@ workflow is already running, the request is refused.
 uses: they cover folder connections (including nested subfolders and files
 saved later) and single-file connections. See
 [Folder connections](../connections/README.md#folder-connections).
+Over MCP they cover data files only: the in-app assistant's code-file
+reading (`read_file`, and listing or searching scripts) is not offered.
 
 ## Connecting an AI app
 

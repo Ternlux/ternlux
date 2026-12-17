@@ -65,6 +65,10 @@ is used. Nothing is imported.
   connections by path, format, date or column name, and **search_files**
   finds rows containing a value inside them, each with
   connection › file › sheet › row. See [Chat assistant](../chat-assistant/README.md).
+- Code and text files in the folder (`.py`, `.ipynb`, `.sql`, `.js`, `.md`,
+  …) are not tables, but the chat assistant can find and read them, for
+  example to rebuild a script as a workflow. See
+  [Reading code files](../chat-assistant/README.md#reading-code-files).
 - A workflow Data Source can use the files that were in the folder when
   the connection was saved (re-save the connection to pick up new ones);
   reading new files in a workflow as they arrive is not supported yet.

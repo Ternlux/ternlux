@@ -67,6 +67,25 @@ without a successful call is refused with the reason.
 If the call fails or returns nothing, the builder stops and tells you what
 it called and what came back, rather than guessing at another endpoint.
 
+### Rebuilding a script as a workflow
+
+Ask for an existing script to be turned into a workflow ("rewrite the
+Python file in my reports folder as a workflow") and the assistant finds
+the file, reads it, checks that the files it loads are tables in the
+folder connection, and hands the file to the builder along with your
+request. The planner gets the script's full text (secrets redacted, up to
+1,500 lines per file), so each step's brief carries its exact logic:
+filters, join keys, aggregations, if/else branches and thresholds.
+
+The script is translated into the workflow's own steps, not copied:
+merges become Join steps, and filters, group-bys and if/else logic become
+SQL steps on DuckDB (an if/elif chain becomes a `CASE WHEN`). A Python step
+is used only for what SQL cannot do, such as a model or a library call,
+since the script's packages may not be installed on this computer.
+
+The script has to be in a folder connection; see
+[Reading code files](README.md#reading-code-files).
+
 ### What chat can't configure
 
 **Cloud-storage** sources and destinations (S3, GCS, Azure Blob,

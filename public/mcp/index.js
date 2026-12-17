@@ -175,7 +175,8 @@ function allTools() {
         additionalProperties: false,
       },
       run: async (args) => {
-        const found = await fileTools.findFiles((await helpers()).connections, args);
+        // Data files only: code files are read by the in-app assistant, not over MCP.
+        const found = await fileTools.findFiles((await helpers()).connections, args, { code: false });
         // The shared hint points at run_query / search_files; without data
         // access those tools are not offered, so point at get_columns instead.
         if (found && found.hint && !allows('data')) {
@@ -205,7 +206,7 @@ function allTools() {
         required: ['text'],
         additionalProperties: false,
       },
-      run: async (args) => fileTools.searchFiles((await helpers()).connections, args),
+      run: async (args) => fileTools.searchFiles((await helpers()).connections, args, { code: false }),
     },
     {
       level: 'data',
