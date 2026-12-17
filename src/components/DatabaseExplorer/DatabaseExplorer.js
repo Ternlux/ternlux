@@ -472,28 +472,32 @@ const DatabaseExplorer = ({ connection, onClose, onContextChange }) => {
   }, [commitDraft]);
 
   /**
-   * Closing the explorer must not discard the last keystrokes. The commit and
-   * save debounces are both still pending at that point, so write the buffer
-   * straight to the store on the way out.
+   * Closing the explorer must not discard the last edits. Two debounces can
+   * still be pending: the commit (the editor's text is not in state yet) and
+   * the save (it is in state, marked dirty, but not on disk — the unmount
+   * above has just cancelled that timer). Write every worksheet in either
+   * state straight to the store on the way out; checking only the uncommitted
+   * buffer lost an edit made 0.35–1 s before closing, such as deleting an
+   * assistant block.
    */
   useEffect(() => () => {
     clearTimeout(commitTimer.current);
+    if (!isElectron || !connectionId) return;
 
     const { id, text } = draftRef.current;
-    if (!id || text === null || !isElectron || !connectionId) return;
-
-    const current = worksheetsRef.current.find((w) => w.id === id);
-    if (!current || current.sql === text) return;
-
-    // Fire and forget — this component is unmounting, but the write is in the
-    // main process and completes there.
-    api.worksheets.save({
-      id,
-      connectionId,
-      name: current.name,
-      sql: text,
-      createdAt: current.createdAt,
-    });
+    for (const sheet of worksheetsRef.current) {
+      const sql = sheet.id === id && text !== null ? text : sheet.sql;
+      if (!sheet.dirty && sheet.sql === sql) continue;
+      // Fire and forget — this component is unmounting, but the write is in
+      // the main process and completes there.
+      api.worksheets.save({
+        id: sheet.id,
+        connectionId,
+        name: sheet.name,
+        sql,
+        createdAt: sheet.createdAt,
+      });
+    }
   }, [api, connectionId, isElectron]);
 
   // ── validation (debounced, advisory) ─────────────────────────────────────
