@@ -281,6 +281,24 @@ function sdkClientOptions(extra = {}) {
 // minutes is still a "this will never finish" limit for that hardware.
 const LOCAL_AI_TIMEOUT_MS = Math.max(AI_TIMEOUT_MS, 10 * 60 * 1000);
 const isLocalBaseURL = (url) => !!url && !!localBaseURL && url === localBaseURL;
+/**
+ * Whether a provider's model runs on this computer: Ternlux's own local model,
+ * Ollama or LM Studio, or any OpenAI-compatible server at a loopback address.
+ * Used to size work for the smaller context windows these usually have; it is
+ * not the timeout rule above, which only concerns the in-app model server.
+ */
+const LOCAL_PROVIDER_NAMES = new Set(['local', 'ollama', 'lmstudio']);
+function runsOnThisComputer(provider, baseURL) {
+  if (LOCAL_PROVIDER_NAMES.has(String(provider || '').toLowerCase())) return true;
+  if (isLocalBaseURL(baseURL)) return true;
+  try {
+    const host = new URL(String(baseURL || '')).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return host === 'localhost' || host.endsWith('.localhost') || host === '::1' || /^127\./.test(host);
+  } catch (_) {
+    return false;
+  }
+}
+
 function timeoutFor(provider, baseURL) {
   return (String(provider || '').toLowerCase() === 'local' || isLocalBaseURL(baseURL)) ? LOCAL_AI_TIMEOUT_MS : AI_TIMEOUT_MS;
 }
@@ -645,6 +663,19 @@ async function createClaudeMessage(anthropic, params) {
   return anthropic.messages.stream(params).finalMessage();
 }
 
+// Anthropic's prompt caching is opt-in (OpenAI's is automatic). Two breakpoints:
+// one on the system prompt, which is the same for every chat, so a new chat reuses
+// it; and the top-level automatic one, which moves to the end of the conversation
+// on each call, so the next turn of the agent loop only pays for what is new.
+// Cached reads bill at 0.05x (Sonnet 5.5) / 0.1x input; writes at 1.25x (5-min TTL).
+function withClaudeCaching(params, systemPrompt) {
+  if (systemPrompt) {
+    params.system = [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }];
+  }
+  params.cache_control = { type: 'ephemeral' };
+  return params;
+}
+
 async function callClaude(prompt, model, maxTokens, apiKey, systemPrompt = null, chatHistory = [], onUsage = null) {
   const AnthropicCtor = Anthropic.default || Anthropic;
   const anthropic = new AnthropicCtor(sdkClientOptions({ apiKey }));
@@ -673,7 +704,7 @@ async function callClaude(prompt, model, maxTokens, apiKey, systemPrompt = null,
     requestParams.thinking = { type: 'disabled' };
   }
 
-  if (systemPrompt) requestParams.system = systemPrompt;
+  withClaudeCaching(requestParams, systemPrompt);
 
   const message = await createClaudeMessage(anthropic, requestParams);
 
@@ -1483,7 +1514,7 @@ async function callClaudeTools({ model, maxTokens, apiKey, systemPrompt, turns, 
   const budget = maxTokens || DEFAULT_MAX_TOKENS;
   const params = { model, max_tokens: budget, messages: toClaudeMessages(turns) };
   if (tools?.length) params.tools = tools;
-  if (systemPrompt) params.system = systemPrompt;
+  withClaudeCaching(params, systemPrompt);
   if (budget < 1024) params.thinking = { type: 'disabled' };
 
   const res = await createClaudeMessage(anthropic, params);
@@ -1881,6 +1912,7 @@ module.exports = {
   continueAI,
   listModels,
   pickProvider,
+  runsOnThisComputer,
   resolveProviderEntry,
   resolveApiKey,
   listAvailableProviders,

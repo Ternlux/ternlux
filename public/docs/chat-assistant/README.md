@@ -122,7 +122,15 @@ previous result waits for the next. A short live status line is shown
 while it works, and on providers that expose it, the model's reasoning is
 available in an expandable block.
 
-A question is given at most eight turns. The same tool called twice with
+A question is given at most twelve turns, or eight when the model runs on
+your computer (Ollama, LM Studio, llama.cpp), where each turn's results fill a
+smaller context window. Two turns before the end the assistant is told to wrap
+up, and on the last turn it answers with what it found so far: what it checked
+and the latest rows. That answer has a **Keep going** button (in Telegram or
+Slack, reply "keep going"), which carries on from the steps already taken with
+a fresh set of turns.
+
+The same tool called twice with
 identical arguments is refused with a pointer back to the earlier result —
 unless that call failed, or its result has since been trimmed out of the
 window, in which case it stays retryable.

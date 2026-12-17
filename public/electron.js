@@ -3084,7 +3084,8 @@ ipcMain.handle('chat:step', async (_event, {
       // comes back as `chatTitle`. See chatTitleSection in chat/prompts.js.
       isNewChat,
       // The renderer's step loop position, so the assistant can wrap up before
-      // the cap. An absent maxSteps keeps runStep's default (the shared cap).
+      // the cap. An absent maxSteps lets runStep pick the cap for the model in
+      // use (lower for a model on this computer).
       step,
       ...(Number.isInteger(maxSteps) && maxSteps > 0 ? { maxSteps } : {}),
       getDb,
@@ -4005,6 +4006,18 @@ async function buildSkillHelpers(defaultDbPath = null) {
     return !!picked && aiProviders.providerSupportsTools(picked.provider);
   }
 
+  /**
+   * Whether the model a call will reach runs on this computer: Ternlux's local
+   * model, Ollama, LM Studio, or any provider pointed at a loopback address
+   * (llama.cpp, a custom server). Resolved like aiSupportsTools, so a caller passing no
+   * provider learns about the user's saved default.
+   */
+  function aiIsLocal(provider) {
+    const merged = withPersistedAiDefaults(provider ? { provider } : {});
+    const picked = aiProviders.pickProvider(apiKeys, merged.provider);
+    return !!picked && aiProviders.runsOnThisComputer(picked.provider, picked.baseURL);
+  }
+
   // Every embedding a skill, join or transformer makes goes through this: a
   // node that recorded its model when it was built keeps it, anything else
   // uses the user's Default Embedding Model from Settings, and the key / base
@@ -4056,6 +4069,7 @@ async function buildSkillHelpers(defaultDbPath = null) {
     callAI,
     callAITools,
     aiSupportsTools,
+    aiIsLocal,
     runQuery,
     getTables,
     getColumns,

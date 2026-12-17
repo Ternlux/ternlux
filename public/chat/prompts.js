@@ -49,11 +49,18 @@ const MAX_QUERY_ROWS = 50;
 const MAX_FIELD_CHARS = 50000;
 // Tool calls the model may batch into one turn.
 const MAX_ACTIONS_PER_STEP = 5;
-// AI turns one question may take before it has to answer. The chat-app loop
-// (messaging/conversation.js) imports this; the in-app panel
-// (src/components/Chat/ChatAssistant.js) cannot import from public/, so it keeps
-// a copy that must equal this one, and sends it with every step.
-const MAX_STEPS_PER_QUESTION = 8;
+// AI turns one question may take before it has to answer. A cloud model gets
+// MAX_STEPS_PER_QUESTION; a model on this computer gets MAX_STEPS_LOCAL, because
+// each turn adds tool results to a context window that is usually small there.
+// runStep picks the cap (maxStepsFor) and ends the turn on it. The loops that
+// call runStep (messaging/conversation.js, and src/components/Chat/
+// ChatAssistant.js, which cannot import from public/ and keeps a copy) use
+// MAX_STEPS_PER_QUESTION only as their outer bound.
+// When a turn ends on the cap, the user can say "keep going": the steps already
+// taken are replayed from history, and the next turn gets a fresh budget.
+const MAX_STEPS_PER_QUESTION = 12;
+const MAX_STEPS_LOCAL = 8;
+const maxStepsFor = ({ local = false } = {}) => (local ? MAX_STEPS_LOCAL : MAX_STEPS_PER_QUESTION);
 // Above this serialized size a workflow is reduced to an outline before it is
 // embedded in a prompt.
 const MAX_WORKFLOW_PROMPT_CHARS = 20000;
@@ -422,9 +429,10 @@ const STOP_LOOKING_SECTION = `# When to stop looking and answer
   say in one line why you are widening.
 - If part of the question needs a source you have not checked, answer what you
   can and say what you would check next — do not check everything first.
-- Budget: one question gets at most ${MAX_STEPS_PER_QUESTION} turns of tool calls. You are
+- Budget: one question gets a limited number of turns of tool calls. You are
   told when two turns are left; on the last one, only \`final_answer\` is useful,
-  and any other call is not run.`;
+  and any other call is not run. If the user then says "keep going", carry on
+  from the steps already taken instead of repeating them.`;
 
 /**
  * The runtime's reminder as the step budget runs out, added as the newest turn.
@@ -2410,6 +2418,8 @@ module.exports = {
   MAX_FIELD_CHARS,
   MAX_ACTIONS_PER_STEP,
   MAX_STEPS_PER_QUESTION,
+  MAX_STEPS_LOCAL,
+  maxStepsFor,
   MAX_WORKFLOW_PROMPT_CHARS,
   MAX_ROUTER_ROUNDS,
   // Runtime notes the step loop adds as the budget runs out (chatAssistant.js).

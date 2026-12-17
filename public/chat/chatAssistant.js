@@ -45,7 +45,7 @@ const LOCAL_PROVIDERS = new Set(['local', 'ollama', 'lmstudio']);
 function readFileTool(ctx, args) {
   return fileTools.readFile(ctx.helpers?.connections || [], args, {
     savedValues: savedValues(ctx.helpers),
-    localModel: LOCAL_PROVIDERS.has(String(ctx.provider || '').toLowerCase()),
+    localModel: ctx.localModel ?? LOCAL_PROVIDERS.has(String(ctx.provider || '').toLowerCase()),
   });
 }
 // run_query on Google Sheets, through a local copy kept in app data.
@@ -69,6 +69,7 @@ const {
   MAX_FIELD_CHARS,
   MAX_ACTIONS_PER_STEP,
   MAX_STEPS_PER_QUESTION,
+  maxStepsFor,
   MAX_WORKFLOW_PROMPT_CHARS,
   MAX_ROUTER_ROUNDS,
   stepBudgetNote,
@@ -3848,7 +3849,7 @@ function stepLimitResult({ scratchpad, stepIndex, thought, thinking, agentMode, 
     parts.push('I had not looked anything up yet.');
   }
   if (visuals.length) parts.push('The table below is the most recent result.');
-  parts.push('Ask a follow-up to continue from here — naming the file, sheet or table to look in helps.');
+  parts.push('Say "keep going" and I will carry on from here with a fresh set of steps, or ask a narrower follow-up (naming the file, sheet or table to look in helps).');
   const finalAnswer = parts.join('\n\n');
 
   return {
@@ -3949,9 +3950,10 @@ async function runStep({
   // `maxSteps` is the loop's cap. Main mode only. Two turns from the end the
   // model is told to wrap up; on the last turn nothing but an answer is taken,
   // so the loop ends on what was found rather than on the limit message.
-  // Callers that send no `step` get the old behaviour.
+  // Callers that send no `step` get the old behaviour. With no `maxSteps` the
+  // cap fits the model in use: lower for one running on this computer.
   step = null,
-  maxSteps = MAX_STEPS_PER_QUESTION,
+  maxSteps = null,
   getDb,
   helpers,
 }) {
@@ -4027,6 +4029,11 @@ async function runStep({
   // system prompt as well as how the request is made, so it is settled before
   // either prompt is built. Both paths produce the same `thought` + `actions`
   // and share the dedup guard, the sentinels, visuals, and the mode machinery.
+  // A model on this computer: smaller read_file pages and a lower step cap.
+  const localModel = typeof helpers.aiIsLocal === 'function'
+    ? !!helpers.aiIsLocal(provider)
+    : LOCAL_PROVIDERS.has(String(provider || '').toLowerCase());
+
   const useTools = typeof helpers.callAITools === 'function'
     && typeof helpers.aiSupportsTools === 'function'
     && helpers.aiSupportsTools(provider);
@@ -4048,8 +4055,9 @@ async function runStep({
   // workflow sub-agent ends in a plan, and a focused node's build ends in that
   // build; cutting either off with a forced answer would lose the work, so they
   // keep the caller's plain cap.
+  const stepCap = Number.isInteger(maxSteps) && maxSteps > 0 ? maxSteps : maxStepsFor({ local: localModel });
   const stepsLeft = agentMode === 'main' && !buildToolName && Number.isInteger(step) && step > 0
-    ? Math.max(1, maxSteps - step + 1)
+    ? Math.max(1, stepCap - step + 1)
     : null;
   const lastStep = stepsLeft === 1;
   const budgetNote = stepsLeft === null ? null : stepBudgetNote(stepsLeft, useTools);
@@ -4523,7 +4531,7 @@ async function runStep({
   // plan is built around it, and that call is in an earlier step of this turn
   // (scratchpad) or an earlier turn entirely (history).
   const baseCtx = {
-    helpers, getDb, docIndex, activeContext, provider, message, targetNode, buildToolName,
+    helpers, getDb, docIndex, activeContext, provider, localModel, message, targetNode, buildToolName,
     scratchpad, rawHistory: history,
   };
   const executed = [];

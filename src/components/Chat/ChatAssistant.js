@@ -9,10 +9,15 @@ import { NODE_COLORS, targetIsSourceWarning } from '../Workflows/nodes/nodeCardS
 import { hasRequiredInputs, nodeRequirementMessage } from '../../utils/workflowUtils';
 import { insertIntoWorksheet } from '../../utils/worksheetBridge';
 
-// Must equal MAX_STEPS_PER_QUESTION in public/chat/prompts.js, which quotes it to
-// the model (the renderer cannot import from public/). Sent with every step, so
-// the assistant knows when it is near the cap and can wrap up.
-const MAX_STEPS_PER_QUESTION = 8;
+// Must equal MAX_STEPS_PER_QUESTION in public/chat/prompts.js (the renderer
+// cannot import from public/). It only bounds this loop: the main process picks
+// the real cap for the model in use (lower for a local one), warns the model as
+// it nears it, and ends the turn on it with `stepLimitReached`.
+const MAX_STEPS_PER_QUESTION = 12;
+// What the "Keep going" button sends after a turn ended on the step limit. The
+// steps already taken are in the history it replays, so the model carries on
+// from them with a fresh budget.
+const KEEP_GOING_TEXT = 'Keep going from where you stopped.';
 // Consecutive "Fix it" clicks on a review verdict before the button stops being
 // offered. Each click re-sends the reviewer's remediation to the builder as its
 // next brief, so a wrong verdict becomes the next round's specification; without
@@ -1838,7 +1843,7 @@ const agentLabel = (source) => {
   return AGENT_LABELS[s] || s;
 };
 
-const Bubble = ({ m, onAction, onEdit, onRetry, onContinue, onApproveCode, onDeclineCode, onRunNode, onSkipNode, onBuildApproval, runBlockedReason = null, activeApprovalMsgId = null, isEditing, onSaveEdit, onCancelEdit, busy = false, stale = false, retryable = true, planBlockedReason = null }) => {
+const Bubble = ({ m, onAction, onEdit, onRetry, onContinue, onKeepGoing, onApproveCode, onDeclineCode, onRunNode, onSkipNode, onBuildApproval, runBlockedReason = null, activeApprovalMsgId = null, isEditing, onSaveEdit, onCancelEdit, busy = false, stale = false, retryable = true, planBlockedReason = null }) => {
   const isUser = m.role === 'user';
   const plan = !isUser && !m.error && m.workflowPlan && Array.isArray(m.workflowPlan.steps)
     ? m.workflowPlan
@@ -1853,6 +1858,8 @@ const Bubble = ({ m, onAction, onEdit, onRetry, onContinue, onApproveCode, onDec
   // Offered on a bubble whose answer stopped at the model's output limit —
   // `resume` carries what the model wrote plus the inputs needed to finish it.
   const canContinue = !isUser && !!(m.resume && m.resume.partialText) && typeof onContinue === 'function';
+  // Offered on an answer the step limit cut short, until the user says more.
+  const canKeepGoing = !isUser && !!m.stepLimitReached && !stale && typeof onKeepGoing === 'function';
 
   // Local draft state — lives in the bubble so cancelling restores the
   // original text without touching parent state. Hooks must run on every
@@ -2083,6 +2090,12 @@ const Bubble = ({ m, onAction, onEdit, onRetry, onContinue, onApproveCode, onDec
             <InlineAction icon={<ContinueIcon color={busy ? C.dim : C.accent} />} label="Continue"
               color={C.accent}
               onClick={() => onContinue(m.id)}
+              disabled={busy} />
+          )}
+          {canKeepGoing && (
+            <InlineAction icon={<ContinueIcon color={busy ? C.dim : C.accent} />} label="Keep going"
+              color={C.accent}
+              onClick={() => onKeepGoing(m.id)}
               disabled={busy} />
           )}
         </div>
@@ -4282,6 +4295,24 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConvo, loading, patchMessage, runBuild, setConvoBusy]);
 
+  // "Keep going" on an answer the step limit cut short: a new user turn that
+  // asks to carry on. The steps already taken are step bubbles in the history,
+  // which is replayed with their results, so the model resumes from them with
+  // a fresh step budget rather than starting over. It stays in the agent the
+  // question was asked in.
+  const handleKeepGoing = useCallback((botMsgId) => {
+    if (!activeConvo) return;
+    const msgs = activeConvo.messages;
+    const botIdx = msgs.findIndex((m) => m.id === botMsgId);
+    if (botIdx < 0) return;
+    let asked = null;
+    for (let i = botIdx - 1; i >= 0; i--) {
+      if (msgs[i].role === 'user') { asked = msgs[i]; break; }
+    }
+    const { tagMode, targetSession } = resumeRouting(asked);
+    sendRef.current?.([...msgs, makeUserMsg(KEEP_GOING_TEXT, tagMode, targetSession)]);
+  }, [activeConvo, makeUserMsg, resumeRouting]);
+
   // Retry handler — finds the most recent user message at-or-before the
   // clicked bot message, trims the tail, and re-sends with that user
   // message's text. Routing (main vs workflow sub-agent) honours the
@@ -4597,7 +4628,6 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
             // Where this call sits in the loop. On the last step the assistant
             // answers with what it found instead of asking for more lookups.
             step: i + 1,
-            maxSteps: MAX_STEPS_PER_QUESTION,
           });
         } catch (err) {
           appendMessage({
@@ -4972,6 +5002,8 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
             invalidJson: resp.invalidJson || null,
             // Planner output cut off mid-JSON — offer Continue on this bubble.
             ...(resp.resume ? { resume: resp.resume } : {}),
+            // The turn ran out of steps — offer "Keep going" on this bubble.
+            ...(resp.stepLimitReached ? { stepLimitReached: true } : {}),
           });
           // A plan card (propose_plan) is a HARD STOP: applying the plan is
           // the user's Accept click (handlePlanAction → runBuild), not
@@ -4997,7 +5029,7 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
         if (i === MAX_STEPS_PER_QUESTION - 1) {
           appendMessage({
             role: 'assistant', error: true, ts: nowTs(),
-            text: `Reached the ${MAX_STEPS_PER_QUESTION}-step limit without a final answer. Ask a more specific follow-up.`,
+            text: 'Reached the step limit without a final answer. Ask a more specific follow-up.',
           });
         }
 
@@ -5293,6 +5325,7 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
               onEdit={handleEditMessage}
               onRetry={handleRetryMessage}
               onContinue={handleContinueMessage}
+              onKeepGoing={handleKeepGoing}
               onApproveCode={handleApproveCode}
               onDeclineCode={handleDeclineCode}
               onRunNode={handleRunNode}

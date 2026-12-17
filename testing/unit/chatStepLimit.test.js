@@ -11,7 +11,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const { runStep } = require('../../public/chat/chatAssistant');
-const { buildPrompt, stepBudgetNote, MAX_STEPS_PER_QUESTION } = require('../../public/chat/prompts');
+const { buildPrompt, stepBudgetNote, MAX_STEPS_PER_QUESTION, MAX_STEPS_LOCAL } = require('../../public/chat/prompts');
 const conversation = require('../../public/messaging/conversation');
 
 // A nedb-shaped store with nothing in it — enough for the workspace snapshot.
@@ -53,11 +53,31 @@ const foundSoFar = [{
 
 const base = { message: 'Which inquiries got a 409?', getDb: emptyDb, provider: 'openai' };
 
-test('the cap the prompt quotes is the cap the chat-app loop uses', () => {
+test('the chat-app loop is bounded by the cloud cap, and the prompt names no number', () => {
   assert.strictEqual(conversation.MAX_STEPS, MAX_STEPS_PER_QUESTION);
+  assert.ok(MAX_STEPS_PER_QUESTION > MAX_STEPS_LOCAL, 'a cloud model gets more steps than a local one');
   const text = buildPrompt('main', { docIndex: [], readme: '', snapshot: '{}', systemContext: '', maxActions: 5 }).text;
   assert.match(text, /# When to stop looking and answer/);
-  assert.match(text, new RegExp(`at most ${MAX_STEPS_PER_QUESTION} turns`));
+  // The cap depends on the model, so the shared prompt cannot quote one.
+  assert.match(text, /a limited number of turns/);
+  assert.match(text, /keep going/);
+});
+
+test('with no maxSteps, a cloud model gets the full cap', async () => {
+  const s = stubHelpers(lookup);
+  const cloud = { ...s.helpers, aiIsLocal: () => false };
+  const mid = await runStep({ ...base, scratchpad: foundSoFar, helpers: cloud, step: MAX_STEPS_LOCAL });
+  assert.strictEqual(mid.done, false, 'the local cap does not stop a cloud model');
+  const last = await runStep({ ...base, scratchpad: foundSoFar, helpers: cloud, step: MAX_STEPS_PER_QUESTION });
+  assert.strictEqual(last.stepLimitReached, true);
+});
+
+test('with no maxSteps, a local model gets the lower cap', async () => {
+  const s = stubHelpers(lookup);
+  const local = { ...s.helpers, aiIsLocal: () => true };
+  const res = await runStep({ ...base, scratchpad: foundSoFar, helpers: local, step: MAX_STEPS_LOCAL });
+  assert.strictEqual(res.stepLimitReached, true);
+  assert.match(s.calls[0].turns[s.calls[0].turns.length - 1].text, /LAST turn/);
 });
 
 test('budget notes appear only for the last two turns', () => {
@@ -91,6 +111,7 @@ test('on the last step, more lookups are not run and the answer shows what was f
   assert.strictEqual(res.done, true);
   assert.strictEqual(res.stepLimitReached, true);
   assert.match(res.finalAnswer, /What I checked/);
+  assert.match(res.finalAnswer, /keep going/, 'the answer says how to carry on');
   assert.match(res.finalAnswer, /webhook_log/);
   assert.strictEqual(res.visuals.length, 1);
   assert.deepStrictEqual(res.visuals[0].data.map((r) => r.inquiry), ['INQ-7', 'INQ-9']);
@@ -116,4 +137,15 @@ test('callers that send no step keep the old behaviour', async () => {
   const res = await runStep({ ...base, scratchpad: foundSoFar, helpers: s.helpers });
   assert.strictEqual(res.done, false);
   assert.deepStrictEqual(res.actions.map((a) => a.tool), ['run_query']);
+});
+
+test('a model on this computer is told apart from a cloud one', () => {
+  const { runsOnThisComputer } = require('../../public/aiProviders');
+  assert.strictEqual(runsOnThisComputer('ollama', 'http://localhost:11434/v1'), true);
+  assert.strictEqual(runsOnThisComputer('lmstudio'), true);
+  assert.strictEqual(runsOnThisComputer('custom', 'http://127.0.0.1:8080/v1'), true, 'llama.cpp on a loopback address');
+  assert.strictEqual(runsOnThisComputer('custom', 'http://[::1]:8080/v1'), true);
+  assert.strictEqual(runsOnThisComputer('custom', 'https://api.example.com/v1'), false);
+  assert.strictEqual(runsOnThisComputer('openai'), false);
+  assert.strictEqual(runsOnThisComputer('claude', ''), false);
 });

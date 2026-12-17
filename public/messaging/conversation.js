@@ -84,8 +84,12 @@ function failureForModel(message, source) {
  *                                      open chat panel show the conversation live
  */
 function createConversationRunner({
-  chatAssistant, getDb, buildSkillHelpers, maxSteps = MAX_STEPS, onSaved = () => {},
+  chatAssistant, getDb, buildSkillHelpers, maxSteps: givenMaxSteps = null, onSaved = () => {},
 }) {
+  // MAX_STEPS bounds the loop; the cap itself is runStep's to pick for the
+  // model in use, unless a caller (a test) fixes one.
+  const maxStepsGiven = Number.isInteger(givenMaxSteps) && givenMaxSteps > 0;
+  const maxSteps = maxStepsGiven ? givenMaxSteps : MAX_STEPS;
   const sessions = () => getDb('chatSessions');
 
   async function load(convoId) {
@@ -153,7 +157,9 @@ function createConversationRunner({
             agentMode, workflowSession, triggerPlanWorkflowBuild, targetNode: null,
             isNewChat, getDb, helpers,
             // Lets the assistant wrap up before the cap rather than hit it.
-            step: i + 1, maxSteps,
+            // runStep picks the cap for the model in use (lower for a local
+            // one) unless this loop was given its own.
+            step: i + 1, ...(maxStepsGiven ? { maxSteps } : {}),
             // Tells the assistant it is answering in Telegram / Slack, so
             // questions about "the chat" are answered for that app.
             channel: source?.platform ? { platform: source.platform } : null,
@@ -281,7 +287,7 @@ function createConversationRunner({
         }
 
         if (i === maxSteps - 1) {
-          outcome.error = `Reached the ${maxSteps}-step limit without a final answer. Ask a more specific follow-up.`;
+          outcome.error = 'Reached the step limit without a final answer. Say "keep going" to continue, or ask a more specific follow-up.';
           append({ role: 'assistant', error: true, text: outcome.error });
         }
       }
