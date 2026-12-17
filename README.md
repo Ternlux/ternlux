@@ -7,33 +7,74 @@
   <img alt="platforms" src="https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-informational">
 </p>
 
+**One desktop app for your data work.** Build workflows, analyze your data
+and build dashboards in the same place, with an AI assistant that writes code
+you can read and run. Free, open source, and your data stays on your machine.
+
 <p align="center">
-  <img src="assets/demo.gif" width="600" alt="Ternlux demo: a left join built from one chat message, run locally, then moved into Postgres">
+  <a href="https://ternlux.com/download"><b>Download Ternlux</b></a> for macOS, Windows and Linux
 </p>
 
-**For analysts and small data teams** who work across files and databases and
-want AI help that joins across sources, writes code you can read, and turns a
-one-off question into a pipeline you can schedule.
+## Build workflows
 
-Ternlux is a free, local-first desktop app for ETL and data analysis. Connect
-databases, warehouses, cloud storage, APIs and local files, describe a pipeline
-in plain English, review the plan the AI drafts, and run it as deterministic
-code: pushed down to the target database, or locally on the built-in engine.
-Joins work across sources, so a Postgres table, an Excel file and an S3 folder
-can meet in one step. Bring your own model: OpenAI, Claude, Gemini, any
-OpenAI-compatible endpoint, or a local model through Ollama or LM Studio.
+Describe a pipeline in plain English. The assistant drafts a plan, you approve
+it, and it builds the steps on a canvas: sources, joins, transformers and
+outputs. Steps are SQL, JavaScript or Python. SQL runs on your own database or
+locally on the built-in DuckDB engine, and joins work across sources, so a
+Postgres table, an Excel file and an S3 folder can meet in one step.
 
-- Connectors: Postgres, MySQL, SQL Server, BigQuery, Snowflake, MongoDB,
-  Pinecone, LanceDB, S3, GCS, Azure Blob, Google Drive, OneDrive, Dropbox,
-  SharePoint, Google Sheets, Slack, REST APIs and local files.
-- Query CSV, Parquet, Excel, JSON, Avro and SQLite files in place with built-in
-  DuckDB.
-- Credentials are encrypted with your OS keychain, stay on your machine, and
-  never reach the model.
+Each step's code is saved as a real `.sql`, `.js` or `.py` file you can edit in
+any editor or AI coding tool, and the canvas updates as you save. Workflows run
+on a schedule or when files change in a folder. Already have a script? Point
+the assistant at it and it rebuilds it as a workflow.
 
-**Download:** signed and notarized builds for macOS, Windows and Linux are on
-the [Releases page](https://github.com/Ternlux/ternlux/releases/latest) and at
-[ternlux.com](https://www.ternlux.com/). The app updates itself.
+<p align="center">
+  <img src="assets/screenshots/2-workflow-nodes.png" width="800" alt="A workflow on the canvas: a schedule, Postgres and Snowflake sources, a join and an Excel output">
+</p>
+
+## Analyze your data
+
+Ask a question in the chat. The assistant looks at your tables and files, runs
+the queries, keeps going until it has the answer, and shows you the records it
+found with a chart. CSV, Excel, Parquet, JSON and Avro files are queried where
+they are, never imported. Embeddings and semantic search are built in.
+
+<p align="center">
+  <img src="assets/screenshots/1-chat-analysis.png" width="800" alt="The chat answering which regions grew the most last quarter, with the queries it ran and a bar chart">
+</p>
+
+## Build dashboards
+
+Turn an analysis into a dashboard with KPI tiles, written findings and charts,
+refreshed from your live data. Present it full screen or export it as a PDF.
+
+<p align="center">
+  <img src="assets/screenshots/3-dashboard.png" width="800" alt="A dashboard with revenue KPIs, key insights and a monthly revenue chart by segment">
+</p>
+
+## See every run
+
+Every run is logged with each step's status, rows, time and logs, so when
+something breaks you can see where.
+
+<p align="center">
+  <img src="assets/screenshots/4-execution-logs.png" width="800" alt="A finished scheduled run with each step's status, row count, duration and logs">
+</p>
+
+## Connect everything
+
+- **80+ connectors**: Postgres, MySQL, SQL Server, BigQuery, Snowflake,
+  MongoDB, Pinecone, LanceDB, S3, GCS, Azure Blob, Google Drive, OneDrive,
+  Dropbox, SharePoint, Google Sheets, Slack, REST APIs and local files.
+- **Bring your own AI**: OpenAI, Claude, Gemini, any OpenAI-compatible
+  provider, or a model running on your computer through Ollama or LM Studio.
+- **MCP**: AI apps such as Claude can use your Ternlux connections and
+  workflows, and the assistant can call the MCP servers you connect.
+- **Private**: credentials are encrypted with your OS keychain, stay on your
+  machine, and never reach the model.
+
+**Download:** get the signed builds for macOS, Windows and Linux at
+[ternlux.com/download](https://ternlux.com/download). The app updates itself.
 
 If Ternlux saves you time, a star helps other analysts and data engineers
 find it.
