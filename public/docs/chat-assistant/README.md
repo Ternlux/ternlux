@@ -202,6 +202,11 @@ specification.
   keep rewriting a node further from what you asked. Typing your own
   instruction resets the count.
 - A review that cannot run at all is inconclusive and stays silent.
+- A SQL step that writes to the workflow's local DuckDB holds only a
+  SELECT, with no CREATE TABLE or INSERT: when it runs, the app saves the
+  SELECT's result as the step's table. The review accepts that and never
+  asks to add them. CREATE plus INSERT is only for a step that writes into a
+  remote database.
 
 ## Reading code files
 

@@ -2187,6 +2187,19 @@ function buildChangeReviewPrompt({ isNode, kindLine, changeSummary, historyLine,
     // left by an earlier merge, a missing column) records joinSettings.targetRebuild.
     // The reviewer read the pending drop as a contradiction of "append" and
     // blocked the run card — the one place the user approves that drop.
+    // A transformer writing to the workflow's local DuckDB stores a bare SELECT:
+    // the executor runs it as CREATE OR REPLACE TABLE <target> AS <select>
+    // (transfomers/DuckDB.js createLocalTable → duck.createTableAs). The reviewer
+    // read the empty Target DDL as a missing table and proposed wrapping the
+    // SELECT in INSERT INTO, which would have broken a node that ran correctly.
+    '- A transformer whose storage is LOCAL (storageLocation "local", or a DuckDB',
+    '  target) holds ONLY a SELECT (or WITH … SELECT) and an EMPTY Target DDL. That is',
+    '  how it is meant to be: when it runs, the app stores the SELECT\'s result as the',
+    '  target table itself (CREATE OR REPLACE TABLE <target> AS <the SELECT>), and',
+    '  downstream nodes read that table. Never report the empty DDL or the missing',
+    '  CREATE / INSERT as an issue, and never propose adding them — an INSERT INTO',
+    '  around the SELECT would make the step fail. The CREATE + INSERT pair applies',
+    '  only to a transformer that writes into a remote database connection.',
     '- `joinSettings.targetRebuild` with `pending: true` is EXPECTED, never an issue:',
     '  the join keeps its target (append / merge) but the table already there no',
     '  longer fits what it writes (its reason says why — e.g. a PRIMARY KEY left by an',
