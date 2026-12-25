@@ -21,6 +21,7 @@ export const OPENAI_COMPAT_PROVIDERS = {
   together:   { name: 'Together AI', baseURL: 'https://api.together.xyz/v1', requiresKey: true, color: '#0F6FFF', placeholderModel: 'meta-llama/Llama-3.3-70B-Instruct-Turbo', docsUrl: 'https://api.together.xyz/settings/api-keys' },
   mistral:    { name: 'Mistral AI', baseURL: 'https://api.mistral.ai/v1', requiresKey: true, color: '#FA520F', placeholderModel: 'mistral-large-latest', docsUrl: 'https://console.mistral.ai/api-keys' },
   nvidia:     { name: 'NVIDIA AI', baseURL: 'https://integrate.api.nvidia.com/v1', requiresKey: true, color: '#76B900', placeholderModel: 'meta/llama-3.1-70b-instruct', docsUrl: 'https://build.nvidia.com/' },
+  telnyx:     { name: 'Telnyx',     baseURL: 'https://api.telnyx.com/v2/ai/openai', requiresKey: true, color: '#00875A', placeholderModel: 'moonshotai/Kimi-K2.6', docsUrl: 'https://portal.telnyx.com/#/app/api-keys' },
   ollama:     { name: 'Ollama',     baseURL: 'http://localhost:11434/v1', requiresKey: false, color: '#000000', placeholderModel: 'llama3.1', docsUrl: 'https://ollama.com/download' },
   lmstudio:   { name: 'LM Studio',  baseURL: 'http://localhost:1234/v1', requiresKey: false, color: '#4B5563', placeholderModel: 'local-model', docsUrl: 'https://lmstudio.ai/docs/local-server' },
   custom:     { name: 'Custom (OpenAI-compatible)', baseURL: '', requiresKey: false, color: '#8C8C8C', placeholderModel: '', docsUrl: '' },

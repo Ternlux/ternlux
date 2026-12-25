@@ -128,6 +128,7 @@ const OPENAI_COMPAT_PROVIDERS = {
   together:   { label: 'Together AI', baseURL: 'https://api.together.xyz/v1', defaultModel: 'meta-llama/Llama-3.3-70B-Instruct-Turbo', requiresKey: true },
   mistral:    { label: 'Mistral AI', baseURL: 'https://api.mistral.ai/v1', defaultModel: 'mistral-large-latest', requiresKey: true },
   nvidia:     { label: 'NVIDIA AI', baseURL: 'https://integrate.api.nvidia.com/v1', defaultModel: 'meta/llama-3.1-70b-instruct', requiresKey: true },
+  telnyx:     { label: 'Telnyx',     baseURL: 'https://api.telnyx.com/v2/ai/openai', defaultModel: 'moonshotai/Kimi-K2.6', requiresKey: true },
   ollama:     { label: 'Ollama',     baseURL: 'http://localhost:11434/v1', defaultModel: 'llama3.1', requiresKey: false },
   lmstudio:   { label: 'LM Studio',  baseURL: 'http://localhost:1234/v1', defaultModel: 'local-model', requiresKey: false },
   custom:     { label: 'Custom (OpenAI-compatible)', baseURL: '', defaultModel: '', requiresKey: false },
