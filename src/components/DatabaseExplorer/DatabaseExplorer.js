@@ -155,6 +155,8 @@ const DatabaseExplorer = ({ connection, onClose, onContextChange }) => {
   const [result, setResult] = useState(null);
   const [runError, setRunError] = useState(null);
   const [running, setRunning] = useState(false);
+  // What the backend is doing for the current or last run: { steps, ms }.
+  const [runSteps, setRunSteps] = useState(null);
   const [issues, setIssues] = useState([]);
   const [history, setHistory] = useState([]);
   const [resultTab, setResultTab] = useState('results');
@@ -533,8 +535,24 @@ const DatabaseExplorer = ({ connection, onClose, onContextChange }) => {
     setResultTab('results');
     setResultsMinimized(false);
 
-    const res = await api.run(dbType, config, connectionId, target.text);
+    // Live steps from the main process while this run is going; the final
+    // list comes back with the result.
+    const runId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setRunSteps({ steps: [], ms: null });
+    const stopListening = typeof api.onProgress === 'function'
+      ? api.onProgress((data) => {
+        if (data && data.runId === runId && Array.isArray(data.steps)) setRunSteps({ steps: data.steps, ms: null });
+      })
+      : () => {};
+
+    let res;
+    try {
+      res = await api.run(dbType, config, connectionId, target.text, undefined, runId);
+    } finally {
+      stopListening();
+    }
     setRunning(false);
+    setRunSteps(Array.isArray(res && res.steps) ? { steps: res.steps, ms: res.stepsMs ?? res.ms ?? null } : null);
 
     if (res.success) {
       // Carry the statement along: it is what a pinned result labels itself
@@ -937,6 +955,10 @@ const DatabaseExplorer = ({ connection, onClose, onContextChange }) => {
                 result={result}
                 error={runError}
                 running={running}
+                runSteps={runSteps}
+                onExplain={typeof api.explain === 'function'
+                  ? (statement) => api.explain(dbType, config, connectionId, statement)
+                  : null}
                 history={history}
                 tab={resultTab}
                 onTab={setResultTab}

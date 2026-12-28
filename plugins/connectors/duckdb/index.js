@@ -201,6 +201,8 @@ const fileExists = (filePath) => {
  * in the tree without waiting for an mtime to change.
  */
 const registrationCache = new Map();
+// cacheId@key → the build still running for it, shared by concurrent callers.
+const registrationInFlight = new Map();
 
 async function registrationKey(config, schema) {
   const tables = await tablesOf(config);
@@ -225,17 +227,80 @@ async function registrationKey(config, schema) {
  * }>}>} `ref` is how the table is addressed in SQL, `from` (files only) is the
  *   expression that reads the file behind it.
  */
-async function registerSchema(config, connectionId) {
-  if (isDatabase(config.dbPath)) return buildSchema(config, connectionId);
+async function registerSchema(config, connectionId, label = null) {
+  const started = Date.now();
+  const name = label || config.connectionName || config.name || path.basename(String(config.dbPath || ''));
+  const token = `${connectionId || config.dbPath}@${started}`;
+  duck.reportProgress({ kind: 'connection', phase: 'start', token, name });
+  const report = (cached, result) => duck.reportProgress({
+    kind: 'connection', phase: 'done', token, name, cached, ms: Date.now() - started,
+    tables: result && Array.isArray(result.tables) ? result.tables.length : null,
+  });
+
+  if (isDatabase(config.dbPath)) {
+    let result;
+    try {
+      result = await buildSchema(config, connectionId);
+    } catch (err) {
+      duck.reportProgress({ kind: 'connection', phase: 'done', token, name, failed: true, ms: Date.now() - started, error: err.message });
+      throw err;
+    }
+    report(false, result);
+    return result;
+  }
 
   const schema = schemaFor(connectionId, config);
   const key = await registrationKey(config, schema);
   const cacheId = connectionId || config.dbPath;
   const cached = registrationCache.get(cacheId);
-  if (cached && cached.key === key && await reattached(cached.databases)) return cached.result;
+  if (cached && cached.key === key && await reattached(cached.databases)) {
+    report(true, cached.result);
+    return cached.result;
+  }
 
-  const result = await buildSchema(config, connectionId);
-  registrationCache.set(cacheId, { key, result, databases: await databasesOf(result) });
+  // Two requests at once (the tree loading while a statement runs) share one
+  // build of the same views instead of each doing all of it.
+  //
+  // The build's own progress (each file it works out) goes to every request
+  // waiting on it: one that joins late is first sent what already happened.
+  const flightId = `${cacheId}@${key}`;
+  let flight = registrationInFlight.get(flightId);
+  const shared = Boolean(flight);
+  const mine = duck.currentProgressReporter();
+  if (!flight) {
+    const log = [];
+    const listeners = new Set(mine ? [mine] : []);
+    const fanOut = (event) => {
+      log.push(event);
+      for (const fn of listeners) { try { fn(event); } catch { /* never break the build */ } }
+    };
+    const build = duck.withProgressReporter(fanOut, async () => {
+      const built = await buildSchema(config, connectionId);
+      registrationCache.set(cacheId, { key, result: built, databases: await databasesOf(built) });
+      return built;
+    });
+    flight = { build, log, listeners };
+    registrationInFlight.set(flightId, flight);
+    build.then(() => registrationInFlight.delete(flightId), () => registrationInFlight.delete(flightId));
+  } else if (mine) {
+    for (const event of flight.log) { try { mine(event); } catch { /* ignore */ } }
+    flight.listeners.add(mine);
+  }
+  const build = flight.build;
+
+  if (shared) duck.reportProgress({ kind: 'connection', phase: 'waiting', token, name });
+
+  let result;
+  try {
+    result = await build;
+  } catch (err) {
+    duck.reportProgress({ kind: 'connection', phase: 'done', token, name, failed: true, ms: Date.now() - started, error: err.message });
+    throw err;
+  }
+  duck.reportProgress({
+    kind: 'connection', phase: 'done', token, name, cached: false, shared, ms: Date.now() - started,
+    tables: result && Array.isArray(result.tables) ? result.tables.length : null,
+  });
   return result;
 }
 
@@ -362,7 +427,7 @@ async function ensureViews(config, connectionId, registered = null) {
       // A sibling resolves its own schema name the same way the primary does,
       // so it needs its name AND the same peer list — otherwise the two sides
       // of a collision would disagree about which one keeps the bare name.
-      const reg = await registerSchema(sib.config, sib.connectionId);
+      const reg = await registerSchema(sib.config, sib.connectionId, sib.name);
       if (registered) {
         registered.push(...reg.tables.map((t) => ({ ...t, primary: false, label: sib.name || null })));
       }
@@ -985,6 +1050,8 @@ module.exports = {
       const maxRows = Number(options.maxRows);
 
       let result;
+      const statementStarted = Date.now();
+      duck.reportProgress({ kind: 'stage', phase: 'start', label: 'Running the statement in DuckDB' });
       try {
         result = maxRows > 0
           // keepOpen: the Data Explorer reads later batches from this result.
@@ -992,12 +1059,19 @@ module.exports = {
           : await duck.query(sql);
       } catch (err) {
         const attempt = await runInPlace(config, connectionId, sql, registered);
+        duck.reportProgress({
+          kind: 'stage', phase: 'done', label: 'Running the statement in DuckDB', ms: Date.now() - statementStarted,
+          ...(attempt.result ? { detail: 'run again against the files, to write to them' } : { failed: true }),
+        });
         if (attempt.result) return attempt.result;
         // Not a write. Report what stopped it — preferring the binder's account
         // of the statement over real tables, since the view's complaint is
         // "Can only update base table", which explains nothing.
         throw attempt.bindError || err;
       }
+      duck.reportProgress({
+        kind: 'stage', phase: 'done', label: 'Running the statement in DuckDB', ms: Date.now() - statementStarted,
+      });
 
       // A statement that returns no columns at all changed the catalog rather
       // than reading it — an ALTER on a table in an attached database is the

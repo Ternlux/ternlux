@@ -11,6 +11,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { C, MONO, SANS, Icon } from './theme';
+import RunSteps, { formatMs } from './RunSteps';
 // The grid, the JSON cards and the Table/JSON switch are shared with the
 // workflow Data Preview — see ResultsView.js for the shape they read.
 import {
@@ -115,12 +116,70 @@ const HistoryTab = ({ history, onLoad, onClear }) => (
   </div>
 );
 
+// Seconds since the run began, ticking while it goes.
+const LiveElapsed = ({ since }) => {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => t + 1), 250);
+    return () => clearInterval(id);
+  }, []);
+  return <span style={{ fontFamily: MONO, color: C.muted, fontWeight: 400 }}>{formatMs(Date.now() - since)}</span>;
+};
+
+// "N steps · 2.4 s · Show steps" — opens the backend's steps for this result.
+const StepsToggle = ({ steps, open, onToggle }) => {
+  const n = steps.steps.length;
+  const slow = steps.steps.some((st) => (st.ms || 0) >= 1000);
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={open}
+      title="What the app did to run this statement"
+      style={{
+        display: 'flex', alignItems: 'center', gap: 6, marginRight: 8, flexShrink: 0,
+        padding: '3px 8px', borderRadius: 4, border: `1px solid ${C.border}`,
+        background: open ? C.surface : C.bg, cursor: 'pointer', fontSize: 10, fontFamily: MONO,
+        color: slow ? C.amber : C.muted, whiteSpace: 'nowrap',
+      }}
+    >
+      {n} step{n === 1 ? '' : 's'}{steps.ms != null ? ` · ${formatMs(steps.ms)}` : ''}
+      <span style={{ color: C.accent }}>{open ? 'Hide steps' : 'Show steps'}</span>
+    </button>
+  );
+};
+
+// The step being processed right now, named, with the run's total time so far.
+// The newest running step is the innermost one (a file inside a connection's
+// views), which is the most specific thing to say.
+const CurrentStep = ({ steps, since }) => {
+  const current = [...steps].reverse().find((s) => s.status === 'running') || null;
+  return (
+    <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 8, minWidth: 0 }}>
+      <span style={{
+        fontSize: 12, color: C.text, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0,
+      }}>
+        {current ? `${current.label}…` : 'Starting…'}
+      </span>
+      {current && current.detail && (
+        <span style={{ fontSize: 11, color: C.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
+          {current.detail}
+        </span>
+      )}
+      <span style={{ flex: 1 }} />
+      {since ? <LiveElapsed since={since} /> : null}
+    </div>
+  );
+};
+
 // ── shell ──────────────────────────────────────────────────────────────────
 
 const ResultsPanel = ({
   result,
   error,
   running,
+  runSteps = null,
+  onExplain = null,
   history = [],
   tab,
   onTab,
@@ -139,6 +198,30 @@ const ResultsPanel = ({
   const [selection, setSelection] = useState(null);
   const [viewOverride, setViewOverride] = useState(null);
   const panelRef = useRef(null);
+  // "What happened": the backend's steps for the result on screen.
+  const [stepsOpen, setStepsOpen] = useState(false);
+  // Query plans fetched for a result, by tab and revision: { loading, label, plan, error }.
+  const [plans, setPlans] = useState({});
+  const explainFor = (sheet) => {
+    if (!onExplain || !sheet || !sheet.result || !sheet.result.statement) return null;
+    const key = `${sheet.id}-${sheet.rev}`;
+    return {
+      state: plans[key] || null,
+      load: async () => {
+        setPlans((prev) => ({ ...prev, [key]: { loading: true } }));
+        let res;
+        try { res = await onExplain(sheet.result.statement); } catch (err) { res = { success: false, message: err.message }; }
+        setPlans((prev) => ({
+          ...prev,
+          [key]: res && res.success ? { label: res.label, plan: res.plan } : { error: (res && res.message) || 'No plan available' },
+        }));
+      },
+    };
+  };
+  // When the current run began here, for the live step timer.
+  const runStartRef = useRef(null);
+  if (running && runStartRef.current == null) runStartRef.current = Date.now();
+  if (!running && runStartRef.current != null) runStartRef.current = null;
 
   // Result tabs. Runs land in the one unpinned tab — the live one — so the
   // strip stays a single "Results" until something is pinned. A pinned tab is
@@ -169,7 +252,11 @@ const ResultsPanel = ({
       if (viewOverride !== null) setViewOverride(null);
 
       // One or the other: rows the statement returned, or why it returned none.
-      const landed = { result: result || null, error: result ? null : error };
+      const landed = {
+        result: result || null,
+        error: result ? null : error,
+        steps: runSteps && Array.isArray(runSteps.steps) ? runSteps : null,
+      };
       const live = sheets.find((s) => !s.pinned);
       if (live) {
         setSheets(sheets.map((s) => (s === live ? { ...s, ...landed, rev: s.rev + 1 } : s)));
@@ -498,8 +585,13 @@ const ResultsPanel = ({
             {!showHistory && (
               <>
                 {busy && (
-                  <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: C.muted }}>
-                    Running…
+                  <div style={{ flex: 1, overflow: 'auto', padding: '14px 18px' }}>
+                    <CurrentStep steps={(runSteps && runSteps.steps) || []} since={runStartRef.current} />
+                    <RunSteps
+                      steps={(runSteps && runSteps.steps) || []}
+                      live
+                      startedAt={runStartRef.current}
+                    />
                   </div>
                 )}
 
@@ -512,6 +604,12 @@ const ResultsPanel = ({
                     }}>
                       {shownError}
                     </div>
+                    {activeSheet.steps && activeSheet.steps.steps.length > 0 && (
+                      <div style={{ marginTop: 10 }}>
+                        <StepsToggle steps={activeSheet.steps} open={stepsOpen} onToggle={() => setStepsOpen((o) => !o)} />
+                        {stepsOpen && <div style={{ marginTop: 6 }}><RunSteps steps={activeSheet.steps.steps} /></div>}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -561,6 +659,13 @@ const ResultsPanel = ({
             )}
           </div>
 
+          {/* The backend's steps for the result on screen, opened from the bar below. */}
+          {!showHistory && !busy && stepsOpen && activeSheet.steps && activeSheet.steps.steps.length > 0 && (
+            <div style={{ flexShrink: 0, borderTop: `1px solid ${C.border}`, background: C.bg, maxHeight: 240, overflow: 'auto', padding: '6px 12px 8px' }}>
+              <RunSteps steps={activeSheet.steps.steps} explain={explainFor(activeSheet)} />
+            </div>
+          )}
+
           {/* stats bar */}
           {!showHistory && shown && !failed && !busy && (
             <div style={{
@@ -579,7 +684,7 @@ const ResultsPanel = ({
                 // reads that cannot go further, and say why.
                 !shown.truncated ? null
                   : shown.resultId
-                    ? (loadingMore === activeSheet.id ? 'loading the next batch…' : 'scroll down for more')
+                    ? (loadingMore === activeSheet.id ? 'loading the next batch…' : null)
                     : shown.atCeiling
                       ? `capped at ${MAX_LOADED_ROWS.toLocaleString()} loaded rows — narrow the query for more`
                       : shown.moreError
@@ -617,10 +722,12 @@ const ResultsPanel = ({
                 flex: 1, minWidth: 12, fontSize: 10.5, fontFamily: MONO, color: C.dim,
                 whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
               }}>
-                {focusCell
-                  ? `${focusCell.column} = ${formatCell(focusCell.value, null) ?? 'NULL'}`
-                  : 'drag across cells to select them · click a row number for the whole row, double-click for detail'}
+                {focusCell ? `${focusCell.column} = ${formatCell(focusCell.value, null) ?? 'NULL'}` : ''}
               </span>
+
+              {activeSheet.steps && activeSheet.steps.steps.length > 0 && (
+                <StepsToggle steps={activeSheet.steps} open={stepsOpen} onToggle={() => setStepsOpen((o) => !o)} />
+              )}
 
               {focusCell && selectedCells === 1 && (
                 <button

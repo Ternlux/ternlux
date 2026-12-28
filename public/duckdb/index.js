@@ -30,6 +30,80 @@ const { EXTENSION_FOR_FORMAT, ensureExtension, resetExtensions } = require('./ex
 const { throwIfCancelled } = require('../NodeExecution/executionCancel');
 const xlsxFile = require('./xlsx');
 const readOptions = require('./readOptions');
+const readCache = require('./readCache');
+
+// ── progress ───────────────────────────────────────────────────────────────
+// What the Data Explorer shows while a statement runs (public/database/index.js
+// sets a reporter for the length of one run). Events are plain objects:
+//   { kind: 'types', phase: 'start' | 'done', file, format, sheet, size, ms }
+//   { kind: 'types', phase: 'cached', source: 'disk' | 'memory', file }
+//   { kind: 'connection' | 'stage', ... } from the DuckDB connector
+//
+// The reporter belongs to the async context of one run (AsyncLocalStorage), so
+// work done at the same moment for another request (the schema tree loading,
+// a column lookup) never lands in that run's list.
+const { AsyncLocalStorage } = require('async_hooks');
+
+const progressStore = new AsyncLocalStorage();
+
+/** Run `work` with `fn` receiving the progress events it causes. */
+function withProgressReporter(fn, work) {
+  return progressStore.run(typeof fn === 'function' ? fn : null, work);
+}
+
+/** The reporter of the run this code is part of, or null. */
+function currentProgressReporter() {
+  return progressStore.getStore() || null;
+}
+
+/** Report a progress event, if this run is listening. Never throws. */
+function reportProgress(event) {
+  const reporter = progressStore.getStore();
+  if (!reporter) return;
+  try { reporter(event); } catch { /* a listener must never break a read */ }
+}
+
+// Type checks still being worked out, by cache key. A run that needs one of
+// these is waiting on work another request started, and says so.
+const inFlight = new Set();
+
+/** Track `promise` as in flight under `key` until it settles. */
+function trackInFlight(key, promise) {
+  inFlight.add(key);
+  promise.then(() => inFlight.delete(key), () => inFlight.delete(key));
+  return promise;
+}
+
+/**
+ * A memory-cache hit: instant if the answer is known, otherwise a wait on
+ * another request's work, reported as its own running step until it is done.
+ */
+function reportMemoryHit(key, promise, format, filePath, sheet) {
+  if (!inFlight.has(key)) {
+    reportProgress({ kind: 'types', phase: 'cached', source: 'memory', format, file: filePath, sheet });
+    return promise;
+  }
+  const started = Date.now();
+  reportProgress({ kind: 'types', phase: 'start', waiting: true, format, file: filePath, sheet, size: fileSize(filePath) });
+  const done = () => reportProgress({ kind: 'types', phase: 'done', waiting: true, format, file: filePath, sheet, ms: Date.now() - started });
+  return promise.then((v) => { done(); return v; }, (err) => { done(); throw err; });
+}
+
+const fileSize = (filePath) => { try { return fs.statSync(filePath).size; } catch { return null; } };
+
+/**
+ * Run `work` (one file's type check), reporting it as a step: start, then done
+ * with how long it took.
+ */
+async function reportedWork(format, filePath, sheet, work) {
+  const started = Date.now();
+  reportProgress({ kind: 'types', phase: 'start', format, file: filePath, sheet, size: fileSize(filePath) });
+  try {
+    return await work();
+  } finally {
+    reportProgress({ kind: 'types', phase: 'done', format, file: filePath, sheet, ms: Date.now() - started });
+  }
+}
 
 // Formats DuckDB reads. csv / json / parquet are built in; xlsx and avro need
 // an extension, which ships with the app and is loaded on first use — see
@@ -351,46 +425,62 @@ const xlsxRefCache = new Map();
  */
 function xlsxRef(filePath, sheet) {
   const key = `${cacheKeyFor(filePath)}#${sheet || ''}`;
-  if (!xlsxRefCache.has(key)) {
+  if (xlsxRefCache.has(key)) {
+    return reportMemoryHit(key, xlsxRefCache.get(key), 'xlsx', filePath, sheet);
+  } else {
+    const saved = { sheet, headerRow: readOptions.headerRowFor(filePath, sheet) };
     const pending = (async () => {
-      const native = sourceRef(filePath, 'xlsx', { sheet });
-
-      // The sniffer's own answer. LIMIT 0 reads no rows, so this succeeds even
-      // on a sheet whose data cannot be read — which is what makes it usable
-      // as the starting point for repairing that sheet.
-      const columns = await describe(native);
-      const claimed = columns.filter((c) => !isVarcharType(c.type));
-      if (claimed.length === 0) return native;
-
-      const asText = sourceRef(filePath, 'xlsx', { sheet, allVarchar: true });
-      const probes = claimed.map((c, i) => `${disagreeingValues(c.name, c.type)} AS c${i}`);
-      const { rows } = await query(`SELECT ${probes.join(', ')} FROM ${asText}`);
-
-      const disagrees = new Set(
-        claimed.filter((c, i) => Number(rows[0][`c${i}`] || 0) > 0).map((c) => c.name),
-      );
-      // Every column holds what it claims, so the native reader would have
-      // managed. Prefer it — it is the engine's own conversion, not ours.
-      if (disagrees.size === 0) return native;
-
-      const projection = columns.map((c) => {
-        const col = quoteIdentifier(c.name);
-        if (disagrees.has(c.name) || isVarcharType(c.type)) return col;
-        return `${repairedColumn(c.name, c.type)} AS ${col}`;
-      });
-      console.warn(
-        `[duckdb] ${path.basename(filePath)}${sheet ? ` (${sheet})` : ''}: `
-        + `read as text for ${[...disagrees].join(', ')} — the values there do not match the `
-        + 'type Excel implies, and would otherwise fail the read',
-      );
-      return `(SELECT ${projection.join(', ')} FROM ${asText})`;
+      // Worked out on an earlier run for this same version of the file.
+      const hit = readCache.get('xlsx', filePath, saved);
+      if (typeof hit === 'string') {
+        reportProgress({ kind: 'types', phase: 'cached', source: 'disk', format: 'xlsx', file: filePath, sheet });
+        return hit;
+      }
+      const ref = await reportedWork('xlsx', filePath, sheet, () => xlsxRefFresh(filePath, sheet));
+      readCache.set('xlsx', filePath, ref, saved);
+      return ref;
     })().catch((err) => {
       xlsxRefCache.delete(key); // let a later call retry
       throw err;
     });
-    xlsxRefCache.set(key, pending);
+    xlsxRefCache.set(key, trackInFlight(key, pending));
   }
   return xlsxRefCache.get(key);
+}
+
+/** xlsxRef's work itself, without either cache. */
+async function xlsxRefFresh(filePath, sheet) {
+  const native = sourceRef(filePath, 'xlsx', { sheet });
+
+  // The sniffer's own answer. LIMIT 0 reads no rows, so this succeeds even
+  // on a sheet whose data cannot be read — which is what makes it usable
+  // as the starting point for repairing that sheet.
+  const columns = await describe(native);
+  const claimed = columns.filter((c) => !isVarcharType(c.type));
+  if (claimed.length === 0) return native;
+
+  const asText = sourceRef(filePath, 'xlsx', { sheet, allVarchar: true });
+  const probes = claimed.map((c, i) => `${disagreeingValues(c.name, c.type)} AS c${i}`);
+  const { rows } = await query(`SELECT ${probes.join(', ')} FROM ${asText}`);
+
+  const disagrees = new Set(
+    claimed.filter((c, i) => Number(rows[0][`c${i}`] || 0) > 0).map((c) => c.name),
+  );
+  // Every column holds what it claims, so the native reader would have
+  // managed. Prefer it — it is the engine's own conversion, not ours.
+  if (disagrees.size === 0) return native;
+
+  const projection = columns.map((c) => {
+    const col = quoteIdentifier(c.name);
+    if (disagrees.has(c.name) || isVarcharType(c.type)) return col;
+    return `${repairedColumn(c.name, c.type)} AS ${col}`;
+  });
+  console.warn(
+    `[duckdb] ${path.basename(filePath)}${sheet ? ` (${sheet})` : ''}: `
+    + `read as text for ${[...disagrees].join(', ')} — the values there do not match the `
+    + 'type Excel implies, and would otherwise fail the read',
+  );
+  return `(SELECT ${projection.join(', ')} FROM ${asText})`;
 }
 
 /**
@@ -477,6 +567,8 @@ const TYPE_OVERRIDE_SAMPLE = 1000;
 // Keyed by `path@mtime` so an edited file is re-inspected but a stable one is
 // inspected once per session.
 const typeOverrideCache = new Map();
+// path@mtime → the sampling still running for it, shared by concurrent callers.
+const csvPending = new Map();
 
 const cacheKeyFor = (filePath) => {
   try { return `${filePath}@${fs.statSync(filePath).mtimeMs}`; } catch { return filePath; }
@@ -489,8 +581,29 @@ const cacheKeyFor = (filePath) => {
  */
 async function csvTypeOverrides(filePath) {
   const key = cacheKeyFor(filePath);
-  if (typeOverrideCache.has(key)) return typeOverrideCache.get(key);
+  if (typeOverrideCache.has(key)) {
+    reportProgress({ kind: 'types', phase: 'cached', source: 'memory', format: 'csv', file: filePath });
+    return typeOverrideCache.get(key);
+  }
+  // Another request is sampling this file right now: wait for its answer.
+  if (csvPending.has(key)) return reportMemoryHit(key, csvPending.get(key), 'csv', filePath, null);
 
+  const saved = { headerRow: readOptions.headerRowFor(filePath, null) };
+  const hit = readCache.get('csv-overrides', filePath, saved);
+  if (Array.isArray(hit)) {
+    reportProgress({ kind: 'types', phase: 'cached', source: 'disk', format: 'csv', file: filePath });
+    typeOverrideCache.set(key, hit);
+    return hit;
+  }
+
+  const pending = reportedWork('csv', filePath, null, () => csvTypeOverridesFresh(filePath, key, saved));
+  csvPending.set(key, trackInFlight(key, pending));
+  pending.then(() => csvPending.delete(key), () => csvPending.delete(key));
+  return pending;
+}
+
+/** csvTypeOverrides' work itself: sample the file, then remember the answer. */
+async function csvTypeOverridesFresh(filePath, key, saved) {
   let overrides = [];
   try {
     const connection = await getConnection();
@@ -500,6 +613,8 @@ async function csvTypeOverrides(filePath) {
     const rows = reader.getRowObjectsJson();
     overrides = reader.columnNames().filter((name) =>
       rows.some((row) => typeof row[name] === 'string' && PRECISION_LOSING_INTEGER.test(row[name])));
+    // Only an answer that was actually worked out is kept for later runs.
+    readCache.set('csv-overrides', filePath, overrides, saved);
   } catch {
     // An unreadable file will fail again, with a better message, on the real
     // read — don't turn a sniffing problem into a different error here.
@@ -624,15 +739,26 @@ async function jsonColumnSpec(filePath) {
  */
 function jsonRef(filePath) {
   const key = cacheKeyFor(filePath);
-  if (!jsonRefCache.has(key)) {
+  if (jsonRefCache.has(key)) {
+    return reportMemoryHit(key, jsonRefCache.get(key), 'json', filePath, null);
+  } else {
     const pending = (async () => {
-      const spec = await jsonColumnSpec(filePath);
+      // Worked out on an earlier run for this same version of the file.
+      const hit = readCache.get('json', filePath);
+      if (typeof hit === 'string') {
+        reportProgress({ kind: 'types', phase: 'cached', source: 'disk', format: 'json', file: filePath });
+        return hit;
+      }
+
+      const spec = await reportedWork('json', filePath, null, () => jsonColumnSpec(filePath));
       if (!spec || !spec.length) return sourceRef(filePath, 'json');
 
       const columns = spec
         .map((c) => `${quoteLiteral(c.name)}: ${quoteLiteral(c.type)}`)
         .join(', ');
-      return `read_json(${quoteLiteral(filePath)}, format = 'auto', columns = {${columns}})`;
+      const ref = `read_json(${quoteLiteral(filePath)}, format = 'auto', columns = {${columns}})`;
+      readCache.set('json', filePath, ref);
+      return ref;
     })().catch((err) => {
       // Inference is an optimisation, never a reason to fail a read. Drop the
       // entry so a later call can try again, and hand back the expression that
@@ -644,7 +770,7 @@ function jsonRef(filePath) {
       );
       return sourceRef(filePath, 'json');
     });
-    jsonRefCache.set(key, pending);
+    jsonRefCache.set(key, trackInFlight(key, pending));
   }
   return jsonRefCache.get(key);
 }
@@ -2248,6 +2374,9 @@ async function close() {
 }
 
 module.exports = {
+  withProgressReporter,
+  currentProgressReporter,
+  reportProgress,
   getConnection,
   query,
   queryUpTo,

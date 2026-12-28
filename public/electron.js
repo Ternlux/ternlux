@@ -6204,6 +6204,8 @@ app.on('before-quit', async (event) => {
   // Checkpoint every attached workflow database so none is left with a
   // write-ahead log beside it, then release the DuckDB connection.
   try {
+    // Saved file-read types (duckdb/readCache.js) are written on a short delay.
+    try { require('./duckdb/readCache').flush(); } catch (_) { /* best effort */ }
     console.log('[Electron] Closing DuckDB...');
     await require('./duckdb').close();
   } catch (err) {

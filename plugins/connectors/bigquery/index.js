@@ -1363,6 +1363,37 @@ module.exports = {
    * distinctly BigQuery belongs here.
    */
   explorer: {
+    /**
+     * BigQuery has no EXPLAIN before a run; a dry run is its equivalent. It
+     * validates the statement and reports how much it would read, runs
+     * nothing and is not billed.
+     */
+    explain: async (config, connectionId, payload) => {
+      try {
+        const bigquery = getClient(config, connectionId);
+        const statement = payload && payload.query ? payload.query : payload;
+        const [job] = await bigquery.createQueryJob({
+          query: String(statement),
+          location: config.location || 'US',
+          dryRun: true,
+          ...(config.dataset ? { defaultDataset: { datasetId: config.dataset } } : {}),
+        });
+        const stats = (job.metadata && job.metadata.statistics) || {};
+        const q = stats.query || {};
+        const bytes = Number(stats.totalBytesProcessed || q.totalBytesProcessed || 0);
+        const fmt = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.round(n / 1e3)} KB`);
+        const tables = (q.referencedTables || []).map((t) => `${t.projectId}.${t.datasetId}.${t.tableId}`);
+        const lines = [
+          `statement type: ${q.statementType || 'unknown'}`,
+          `would read: ${fmt(bytes)} (${bytes.toLocaleString()} bytes)`,
+          ...(tables.length ? [`tables: ${tables.join(', ')}`] : []),
+          ...(q.totalBytesBilled ? [`would bill: ${fmt(Number(q.totalBytesBilled))}`] : []),
+        ];
+        return { success: true, label: 'Dry run (validated, nothing run or billed)', plan: lines.join('\n') };
+      } catch (error) {
+        return { success: false, message: error.message };
+      }
+    },
     language: 'sql',
     sqlDialect: 'BigQuery',
     formatter: 'bigquery',

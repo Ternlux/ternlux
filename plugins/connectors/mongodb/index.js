@@ -11,6 +11,36 @@ const connections = new Map();
 /**
  * Get or create MongoDB connection
  */
+/**
+ * A MongoDB explain() document → text: the winning plan's stages, indented by
+ * depth, with the index each one uses. An aggregate's plan sits under
+ * stages[0].$cursor or directly under queryPlanner; anything unrecognised is
+ * shown as JSON.
+ */
+function mongoPlanText(explain) {
+  const planner = explain && (explain.queryPlanner
+    || (explain.stages && explain.stages[0] && explain.stages[0].$cursor && explain.stages[0].$cursor.queryPlanner));
+  const winning = planner && planner.winningPlan;
+  if (!winning) return JSON.stringify(explain, null, 2).slice(0, 20000);
+  const lines = [`namespace: ${planner.namespace || ''}`];
+  const walk = (stage, depth) => {
+    if (!stage) return;
+    const node = stage.queryPlan || stage;
+    const bits = [node.stage];
+    if (node.indexName) bits.push(`index ${node.indexName}`);
+    if (node.direction) bits.push(node.direction);
+    if (node.filter) bits.push(`filter ${JSON.stringify(node.filter)}`);
+    lines.push(`${'  '.repeat(depth)}${bits.filter(Boolean).join(' · ')}`);
+    if (node.inputStage) walk(node.inputStage, depth + 1);
+    for (const child of node.inputStages || []) walk(child, depth + 1);
+  };
+  walk(winning, 0);
+  if (Array.isArray(explain.stages)) {
+    for (const st of explain.stages.slice(1)) lines.push(`then ${Object.keys(st)[0]}`);
+  }
+  return lines.join('\n');
+}
+
 async function getConnection(config, connectionId) {
   const key = connectionId || JSON.stringify(config);
   const uri = config.uri;
@@ -1748,6 +1778,36 @@ module.exports = {
    * pollute completions), so everything the editor offers is listed here.
    */
   explorer: {
+    /**
+     * The query planner's choice for a find or aggregate, without running it
+     * (verbosity 'queryPlanner' plans only). Shown as the winning plan's
+     * stages, innermost last.
+     */
+    explain: async (config, connectionId, payload) => {
+      try {
+        const params = payload && payload.query ? (typeof payload.query === 'string' ? JSON.parse(payload.query) : payload.query) : payload;
+        if (!params || !params.collection) return { success: false, message: 'A query plan needs a collection.' };
+        const op = params.operation || 'find';
+        if (op !== 'find' && op !== 'aggregate') {
+          return { success: false, message: `Query plans are available for find and aggregate, not ${op}.` };
+        }
+        const { db } = await getConnection(config, connectionId);
+        const coll = db.collection(params.collection);
+        let plan;
+        if (op === 'aggregate') {
+          plan = await coll.aggregate(Array.isArray(params.pipeline) ? params.pipeline : []).explain('queryPlanner');
+        } else {
+          let cursor = coll.find(params.filter || {}, params.projection ? { projection: params.projection } : {});
+          if (params.sort) cursor = cursor.sort(params.sort);
+          if (params.skip) cursor = cursor.skip(params.skip);
+          if (params.limit) cursor = cursor.limit(params.limit);
+          plan = await cursor.explain('queryPlanner');
+        }
+        return { success: true, label: "explain('queryPlanner') (the query is not run)", plan: mongoPlanText(plan) };
+      } catch (error) {
+        return { success: false, message: error.message };
+      }
+    },
     language: 'json',
     container: 'Database',
     objectLabel: 'Collection',

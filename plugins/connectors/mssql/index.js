@@ -1045,6 +1045,42 @@ module.exports = {
    * distinctly T-SQL belongs here.
    */
   explorer: {
+    /**
+     * The estimated plan, without running the statement. SET SHOWPLAN_TEXT has
+     * to be the only statement in its batch and applies to the connection it
+     * ran on, so all three batches go through one transaction (one pinned
+     * connection), which is rolled back afterwards for good measure.
+     */
+    explain: async (config, connectionId, payload) => {
+      const statement = payload && payload.query ? payload.query : payload;
+      let transaction = null;
+      try {
+        const pool = await getPool(config, connectionId);
+        transaction = new mssql.Transaction(pool);
+        await transaction.begin();
+        const request = () => new mssql.Request(transaction);
+        await request().batch('SET SHOWPLAN_TEXT ON');
+        let result;
+        try {
+          result = await request().batch(String(statement));
+        } finally {
+          try { await request().batch('SET SHOWPLAN_TEXT OFF'); } catch (_) { /* rolled back below */ }
+        }
+        // The first recordset echoes the statement; the plan rows follow.
+        const sets = (result.recordsets || []).slice(1);
+        const lines = [];
+        for (const set of sets) for (const row of set) lines.push(String(row.StmtText ?? Object.values(row).join(' | ')));
+        return {
+          success: true,
+          label: 'SHOWPLAN_TEXT (estimated plan; the statement is not run)',
+          plan: lines.join('\n').trim() || '(no plan returned)',
+        };
+      } catch (error) {
+        return { success: false, message: error.message };
+      } finally {
+        if (transaction) { try { await transaction.rollback(); } catch (_) { /* nothing to roll back */ } }
+      }
+    },
     // runQuery returns array rows on request ({ rowsAsArrays }), so the explorer
     // can keep same-named result columns apart.
     rowsAsArrays: true,

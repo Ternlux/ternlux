@@ -115,9 +115,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
     previewQuery: (dbType, schema, table, limit = 100) =>
       ipcRenderer.invoke('explorer:preview-query', { dbType, schema, table, limit }),
 
-    /** Run one statement. Returns { rows, columns, rowCount, ms, truncated }. */
-    run: (dbType, config, connectionId, statement, limit) =>
-      ipcRenderer.invoke('explorer:run', { dbType, config, connectionId, statement, limit }),
+    /**
+     * Run one statement. Returns { rows, columns, rowCount, ms, truncated,
+     * steps }. `runId` ties the progress events below to this run.
+     */
+    run: (dbType, config, connectionId, statement, limit, runId = null) =>
+      ipcRenderer.invoke('explorer:run', { dbType, config, connectionId, statement, limit, runId }),
+    /**
+     * What a run is doing as it happens: cb({ runId, steps }) with the whole
+     * step list each time. Returns a function that stops listening.
+     */
+    onProgress: (cb) => {
+      const listener = (_event, data) => cb(data);
+      ipcRenderer.on('explorer:progress', listener);
+      return () => ipcRenderer.removeListener('explorer:progress', listener);
+    },
+    /** The query plan for a statement, without running it: { success, label, plan }. */
+    explain: (dbType, config, connectionId, statement) =>
+      ipcRenderer.invoke('explorer:explain', { dbType, config, connectionId, statement }),
     /** The next batch of a run whose result is still open (run returned a resultId). */
     more: (resultId, limit) => ipcRenderer.invoke('explorer:more', { resultId, limit }),
     /** Let go of an open result: the grid ran something else or closed. */

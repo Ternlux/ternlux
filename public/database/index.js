@@ -15,6 +15,9 @@ const { resolveDialect, quoteIdentifier } = require('./dialect');
 const { validateStatement } = require('./validate');
 const { registerQueryStore } = require('./queryStore');
 const openResults = require('./openResults');
+const { createRunProgress } = require('./runProgress');
+// The DuckDB module reports a run's finer steps; see ./runProgress.
+const duck = require('../duckdb');
 
 // Rows returned to the renderer per run. The grid is not virtualised, and
 // everything crosses IPC as one structured-clone payload, so this is a real
@@ -58,6 +61,30 @@ async function readCapped({ connector, fullConfig, connectionId, payload, cap })
   // slice at the call site at least keeps it off IPC.
   const res = await connector.runQuery(fullConfig, connectionId, payload);
   return { res, capped: false };
+}
+
+// How each SQL engine is asked for a plan without running the statement.
+const EXPLAIN_PREFIX = {
+  duckdb: 'EXPLAIN ',
+  postgres: 'EXPLAIN ',
+  redshift: 'EXPLAIN ',
+  mysql: 'EXPLAIN FORMAT=TREE ',
+  snowflake: 'EXPLAIN USING TEXT ',
+  sqlite: 'EXPLAIN QUERY PLAN ',
+};
+
+// Columns that hold the plan text in each engine's EXPLAIN output.
+const PLAN_COLUMNS = ['explain_value', 'QUERY PLAN', 'EXPLAIN', 'content', 'plan', 'detail', 'StmtText'];
+
+/** EXPLAIN rows → readable text: the plan column of each row, else every value. */
+function planText(rows) {
+  const lines = [];
+  for (const row of rows || []) {
+    if (!row || typeof row !== 'object') { lines.push(String(row)); continue; }
+    const key = PLAN_COLUMNS.find((k) => row[k] != null);
+    lines.push(key ? String(row[key]) : Object.values(row).map((v) => (v == null ? '' : String(v))).join(' | '));
+  }
+  return lines.join('\n').trim() || '(the engine returned an empty plan)';
 }
 
 /**
@@ -479,11 +506,23 @@ function registerDatabaseIpc({ ipcMain, pluginManager, getFullConfig, getUserDat
    * selection or the surrounding `;`. Returns a normalised result the grid can
    * render without knowing which engine produced it.
    */
-  ipcMain.handle('explorer:run', async (_e, { dbType, config, connectionId, statement, limit = MAX_ROWS }) => {
+  ipcMain.handle('explorer:run', async (e, { dbType, config, connectionId, statement, limit = MAX_ROWS, runId = null }) => {
+    // What the run is doing, step by step, for the Results panel (./runProgress).
+    const progress = createRunProgress(e && e.sender, runId);
+    // Only work done for THIS run reports into it (see duckdb withProgressReporter).
+    const res = await duck.withProgressReporter(
+      progress.onEvent,
+      () => runStatement({ dbType, config, connectionId, statement, limit }, progress),
+    );
+    const { steps, totalMs } = progress.finish({ failed: !res.success });
+    return { ...res, steps, stepsMs: totalMs };
+  });
+
+  const runStatement = async ({ dbType, config, connectionId, statement, limit }, progress) => {
     const startedAt = Date.now();
 
     try {
-      await refreshSheetCopy(connectionId);
+      await progress.step('Checking for a newer Google Sheets copy', () => refreshSheetCopy(connectionId), { hideUnderMs: 50 });
       const connector = connectorFor(dbType);
       if (!connector) {
         return { success: false, message: `No connector installed for "${dbType}"`, ms: 0 };
@@ -511,14 +550,27 @@ function registerDatabaseIpc({ ipcMain, pluginManager, getFullConfig, getUserDat
         payload = { query: text };
       }
 
-      const base = await getFullConfig(connectionId, config);
+      const base = await progress.step('Loading the connection settings', () => getFullConfig(connectionId, config), { hideUnderMs: 50 });
       // Siblings are registered before the run too, or a join written against
       // another file's schema would fail to resolve it.
-      const fullConfig = await withSiblings(connector, dbType, connectionId, base);
+      const fullConfig = await progress.step(
+        'Finding other local file connections',
+        () => withSiblings(connector, dbType, connectionId, base),
+        {
+          describe: (c) => `${(c.siblings || []).length} found, joinable from this worksheet`,
+          hideUnderMs: connector.explorer && connector.explorer.siblingConnections ? 0 : Infinity,
+        },
+      );
       const cap = Math.max(1, Math.min(Number(limit) || MAX_ROWS, MAX_ROWS));
+      const engineStarted = Date.now();
       const { res, capped } = await readCapped({
         connector, fullConfig, connectionId, payload, cap,
       });
+      // Connectors that do not report their own steps get one for the whole call.
+      if (!progress.reportedStatement()) {
+        const s = progress.add({ label: `Running the statement on ${dbType}`, status: 'done', ms: Date.now() - engineStarted });
+        if (!res || !res.success) s.status = 'failed';
+      }
       const ms = Date.now() - startedAt;
 
       if (!res || !res.success) {
@@ -532,6 +584,7 @@ function registerDatabaseIpc({ ipcMain, pluginManager, getFullConfig, getUserDat
         rawRows = converted.rows;
         arrayNames = converted.names;
       }
+      const prepStarted = Date.now();
       const allRows = sanitizeRows(rawRows);
       const rows = allRows.slice(0, cap);
       const names = arrayNames
@@ -553,6 +606,12 @@ function registerDatabaseIpc({ ipcMain, pluginManager, getFullConfig, getUserDat
         }
         if (truncated && !capped) resultId = openResults.keepOpen(openResults.arrayMore(allRows.slice(cap)), { label: dbType });
       }
+      progress.add({
+        label: 'Preparing rows for the grid',
+        detail: `${rows.length} row${rows.length === 1 ? '' : 's'}${truncated ? ', more available as you scroll' : ''}`,
+        status: 'done',
+        ms: Date.now() - prepStarted,
+      });
 
       return {
         success: true,
@@ -582,6 +641,44 @@ function registerDatabaseIpc({ ipcMain, pluginManager, getFullConfig, getUserDat
       };
     } catch (err) {
       return { success: false, message: err.message, ms: Date.now() - startedAt };
+    }
+  };
+
+  /**
+   * The query plan for a statement, for the Results panel's steps — shown on
+   * request, never run as part of every statement. Nothing here executes the
+   * statement: SQL engines get a plain EXPLAIN (no ANALYZE), and a connector
+   * whose engine plans another way (SQL Server's SHOWPLAN, MongoDB's
+   * explain('queryPlanner'), BigQuery's dry run) supplies explorer.explain.
+   * Returns { success, label, plan } with `plan` as text.
+   */
+  ipcMain.handle('explorer:explain', async (_e, { dbType, config, connectionId, statement }) => {
+    try {
+      const connector = connectorFor(dbType);
+      if (!connector) return { success: false, message: `No connector installed for "${dbType}"` };
+      const text = String(statement || '').trim().replace(/;\s*$/, '');
+      if (!text) return { success: false, message: 'Nothing to explain' };
+
+      const base = await getFullConfig(connectionId, config);
+      const fullConfig = await withSiblings(connector, dbType, connectionId, base);
+
+      if (connector.explorer && typeof connector.explorer.explain === 'function') {
+        const parseQuery = connector.explorer.parseQuery;
+        const payload = typeof parseQuery === 'function' ? parseQuery(text) : { query: text };
+        return await connector.explorer.explain(fullConfig, connectionId, payload);
+      }
+
+      const prefix = EXPLAIN_PREFIX[dbType];
+      if (!prefix) return { success: false, message: `Query plans are not available for ${dbType} connections.` };
+      const options = connector.explorer && connector.explorer.maxRowsOption ? { maxRows: 2000 } : undefined;
+      const res = await connector.runQuery(fullConfig, connectionId, { query: `${prefix}${text}` }, options);
+      if (!res || !res.success) return { success: false, message: (res && res.message) || 'Could not get the query plan' };
+      if (res.more && typeof res.more.close === 'function') { try { await res.more.close(); } catch (_) { /* nothing open */ } }
+      let rows = res.rows || [];
+      if (res.rowsAreArrays && Array.isArray(res.columns)) rows = rowsToObjects(res.columns, rows).rows;
+      return { success: true, label: `${prefix.trim()} (estimated plan; the statement is not run)`, plan: planText(rows) };
+    } catch (err) {
+      return { success: false, message: err.message };
     }
   });
 
