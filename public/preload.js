@@ -850,6 +850,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   /**
+   * Marketing popup for this launch: check() returns it or null; report()
+   * records a button click ({ popupId, action: 'clicked', buttonId }) or a
+   * close ({ popupId, action: 'closed' }).
+   */
+  marketing: {
+    check: () => ipcRenderer.invoke('marketing:check'),
+    report: (args) => ipcRenderer.invoke('marketing:report', args),
+  },
+
+  /**
    * Terms & Conditions acceptance, persisted to userData via the main process
    * so it survives across launches.
    */

@@ -5,6 +5,7 @@ import ChatAssistant from './components/Chat/ChatAssistant';
 import ExecutionMonitor from './components/Workflows/ExecutionMonitor';
 import ApiKeySetup from './components/ApiKeySetup/ApiKeySetup';
 import TermsAndConditions, { TERMS_VERSION } from './components/TermsAndConditions/TermsAndConditions';
+import MarketingPopup from './components/Marketing/MarketingPopup';
 import Settings from './components/Settings/Settings';
 import McpCodeApproval from './components/Settings/McpCodeApproval';
 import { hasAnyApiKey } from './utils/apiKeyStorage';
@@ -119,6 +120,8 @@ function App() {
       <ExecutionMonitor />
       {/* "Run this code?" for an AI app connected over MCP — over any screen. */}
       <McpCodeApproval />
+      {/* Once-per-device announcement from the Ternlux API, on start. */}
+      <MarketingPopup />
     </div>
     // <div className="app">
     //   <nav className="app-nav">

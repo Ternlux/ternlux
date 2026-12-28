@@ -3665,6 +3665,9 @@ ipcMain.handle('workflow:checkValidationDrift', async (_event, { workflow } = {}
 // (App.js) and whenever the user toggles it (PrivacySettings / Terms).
 // ---------------------------------------------------------------------------
 
+// Marketing popups shown once per device on start (public/marketing.js).
+require('./marketing').registerMarketingIpc(ipcMain);
+
 ipcMain.handle('analytics:set-opt-in', async (_event, { optIn } = {}) => {
   try {
     analytics.setOptIn(!!optIn);
