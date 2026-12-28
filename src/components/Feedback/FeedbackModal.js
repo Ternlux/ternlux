@@ -79,7 +79,7 @@ const FeedbackModal = ({ open, onClose }) => {
   };
 
   return (
-    <Modal open={open} onCancel={close} footer={null} title="Send feedback" width={520} destroyOnClose>
+    <Modal open={open} onCancel={close} footer={null} title="Improve The App" width={520} destroyOnClose>
       {sent ? (
         <div style={{ textAlign: 'center', padding: '24px 0 8px' }}>
           <CheckCircleFilled style={{ fontSize: 36, color: '#059669' }} />
