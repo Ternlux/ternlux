@@ -18,8 +18,8 @@ what it built. You bring your own key for your preferred provider.
 
 - Ternlux supports OpenAI, Anthropic Claude, and Google Gemini for
   generation, plus any OpenAI-compatible provider (OpenRouter, Groq,
-  Together AI, Mistral AI, NVIDIA AI, Ollama, LM Studio, or a custom
-  endpoint), and OpenAI for embeddings.
+  Together AI, Mistral AI, NVIDIA AI, Telnyx, Ollama, LM Studio, or a
+  custom endpoint), and OpenAI for embeddings.
 - It also runs **local models itself**: a bundled llama.cpp runs a GGUF
   chat or embedding model on your computer, so you don't need Ollama, LM
   Studio or an API key. See [Local models](local-models.md).

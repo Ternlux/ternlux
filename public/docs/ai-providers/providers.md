@@ -27,7 +27,7 @@ through the same SDK with the base URL overridden, so it behaves like a
 built-in provider once configured:
 
 - **OpenRouter**, **Groq**, **Together AI**, **Mistral AI**,
-  **NVIDIA AI** — hosted, each with an API key.
+  **NVIDIA AI**, **Telnyx** — hosted, each with an API key.
 - **Ollama**, **LM Studio** — external local model servers, no key
   required, if you already run one.
 - **Custom (OpenAI-compatible)** — any other endpoint. You supply the
