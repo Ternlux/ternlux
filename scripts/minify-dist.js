@@ -19,6 +19,7 @@ const PUBLIC_ENTRIES = [
   'pluginManager.js',
   'aiProviders.js',
   'analytics.js',
+  'marketing.js',
   'SqliteConnectionPool.js',
   'ChatPrompts',
   'chat',
