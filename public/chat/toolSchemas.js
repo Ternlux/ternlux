@@ -17,6 +17,9 @@
  */
 
 const MAX_QUERY_ROWS = 50;
+// run_query's row count when the model sends no `limit`. Not a ceiling: the
+// model may ask for more, and the tool description says what that costs.
+const DEFAULT_QUERY_ROWS = 50;
 
 // ── Read-only inspection, shared by both agent modes ───────────────────────
 const DOC_TOOLS = [
@@ -136,7 +139,10 @@ const CONNECTION_TOOLS = [
       + 'SELECT / WITH…SELECT / SHOW / EXPLAIN / DESCRIBE, Mongo find/count/aggregate without $out|$merge, '
       + 'LanceDB / Pinecone list, count, query (similarity) and fetch. '
       + 'Anything that modifies data is blocked — to change data, hand off with plan_workflow_build. '
-      + `Capped at ${MAX_QUERY_ROWS} rows; add LIMIT to the query too, and COUNT first when a result may be large. `
+      + `Returns \`limit\` rows (default ${DEFAULT_QUERY_ROWS}; no maximum), plus rowCount and truncated: true when the query `
+      + 'matched more. Every row returned is added to YOUR context and sent again with every later turn until your '
+      + 'final answer ends the loop, so ask for what you need, add LIMIT to the query too (the database then stops '
+      + 'early), and COUNT first when a result may be large. '
       + 'The table name is NOT the connection name: use the connection\'s "tables" entry, or call get_tables.',
     input_schema: {
       type: 'object',
@@ -151,7 +157,7 @@ const CONNECTION_TOOLS = [
             + 'or {"operation":"list","indexName","namespace"?,"limit"?:n,"filter"?} to show records (no vector needed) '
             + 'or {"operation":"fetch","indexName","namespace"?,"ids":[...]} / {"operation":"query",...,"queryVector":[...]} (similarity).',
         },
-        limit: { type: 'number', description: `Row cap, at most ${MAX_QUERY_ROWS}.` },
+        limit: { type: 'number', description: `Rows to return. Default ${DEFAULT_QUERY_ROWS}, no maximum: every row stays in your context until your final answer.` },
       },
       required: ['connection', 'query'],
       additionalProperties: false,

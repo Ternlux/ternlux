@@ -987,7 +987,8 @@ module.exports = {
       let result;
       try {
         result = maxRows > 0
-          ? await duck.queryUpTo(sql, maxRows)
+          // keepOpen: the Data Explorer reads later batches from this result.
+          ? await (options.keepOpen ? duck.queryOpen(sql, maxRows) : duck.queryUpTo(sql, maxRows))
           : await duck.query(sql);
       } catch (err) {
         const attempt = await runInPlace(config, connectionId, sql, registered);
@@ -1016,6 +1017,7 @@ module.exports = {
         rowCount: result.rowCount,
         // Set only on the streaming path; undefined means "we read everything".
         truncated: result.truncated,
+        ...(result.more ? { more: result.more } : {}),
         mutated: catalogChanged
           ? registered.filter((t) => t.kind === 'native').map((t) => ({ schema: t.schema, table: t.name }))
           : null,

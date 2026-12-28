@@ -14,6 +14,7 @@
 const { resolveDialect, quoteIdentifier } = require('./dialect');
 const { validateStatement } = require('./validate');
 const { registerQueryStore } = require('./queryStore');
+const openResults = require('./openResults');
 
 // Rows returned to the renderer per run. The grid is not virtualised, and
 // everything crosses IPC as one structured-clone payload, so this is a real
@@ -42,6 +43,9 @@ async function readCapped({ connector, fullConfig, connectionId, payload, cap })
   if (connector.explorer && connector.explorer.maxRowsOption) {
     const res = await connector.runQuery(fullConfig, connectionId, payload, {
       maxRows: cap,
+      // Leave the query open when it stopped at the cap, so the grid can read
+      // the next batch from the same cursor. See ./openResults.
+      keepOpen: true,
       // Array rows keep two result columns with the same name apart; as
       // objects the second overwrote the first (`SELECT 1 AS x, 2 AS x` showed
       // 2 and 2). See rowsToObjects.
@@ -532,6 +536,23 @@ function registerDatabaseIpc({ ipcMain, pluginManager, getFullConfig, getUserDat
       const rows = allRows.slice(0, cap);
       const names = arrayNames
         || (Array.isArray(res.columns) && res.columns.length ? res.columns : Object.keys(rows[0] || {}));
+      const truncated = capped ? Boolean(res.truncated) : allRows.length > rows.length;
+
+      // The rest of the result, for the grid to read as the user scrolls. A
+      // connector that stopped at the cap left its cursor open (`res.more`);
+      // one that could not stop early already holds every row here.
+      let resultId = null;
+      if (truncated && capped && res.more && typeof res.more.read === 'function') {
+        const toGrid = res.rowsAreArrays && Array.isArray(res.columns)
+          ? (batch) => sanitizeRows(rowsToObjects(res.columns, batch).rows)
+          : (batch) => sanitizeRows(batch);
+        resultId = openResults.keepOpen(res.more, { convert: toGrid, label: dbType });
+      } else {
+        if (res.more && typeof res.more.close === 'function') {
+          try { await res.more.close(); } catch (_) { /* nothing left to release */ }
+        }
+        if (truncated && !capped) resultId = openResults.keepOpen(openResults.arrayMore(allRows.slice(cap)), { label: dbType });
+      }
 
       return {
         success: true,
@@ -544,7 +565,9 @@ function registerDatabaseIpc({ ipcMain, pluginManager, getFullConfig, getUserDat
         rowCount: typeof res.rowCount === 'number' ? res.rowCount : allRows.length,
         // On a capped read the engine stopped early, so `truncated` is the
         // connector's answer; otherwise we can only compare what we received.
-        truncated: capped ? Boolean(res.truncated) : allRows.length > rows.length,
+        truncated,
+        // Set when more rows can be read: explorer:more with this id.
+        resultId,
         // Tells the UI whether the cap was enforced at the engine or after the
         // whole result had already been pulled into memory.
         cappedAtSource: capped,
@@ -562,8 +585,22 @@ function registerDatabaseIpc({ ipcMain, pluginManager, getFullConfig, getUserDat
     }
   });
 
+  /**
+   * The next batch of an open result (see ./openResults). Reads from the
+   * query the run left open; the statement is not run again.
+   */
+  ipcMain.handle('explorer:more', async (_e, { resultId, limit = MAX_ROWS } = {}) => {
+    const n = Math.max(1, Math.min(Number(limit) || MAX_ROWS, MAX_ROWS));
+    return openResults.readMore(resultId, n);
+  });
+
+  /** Close an open result the grid no longer needs: a new run, a closed tab. */
+  ipcMain.handle('explorer:close-result', async (_e, { resultId } = {}) => ({
+    closed: openResults.closeResult(resultId, 'closed by the explorer'),
+  }));
+
   // ── query memory ─────────────────────────────────────────────────────────
   registerQueryStore(ipcMain, getUserDataDir);
 }
 
-module.exports = { registerDatabaseIpc, MAX_ROWS };
+module.exports = { registerDatabaseIpc, MAX_ROWS, closeOpenResults: openResults.closeAll };

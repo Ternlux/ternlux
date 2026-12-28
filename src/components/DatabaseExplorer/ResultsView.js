@@ -178,7 +178,10 @@ const Row = React.memo(function Row({
 
 const EMPTY_ROWS = new Set();
 
-export const Grid = ({ result, onOpenRow, openRow, selection, onSelect }) => {
+// How close to the last loaded row, in rows, scrolling asks for the next batch.
+const NEAR_END_ROWS = 300;
+
+export const Grid = ({ result, onOpenRow, openRow, selection, onSelect, onNearEnd = null }) => {
   const [sort, setSort] = useState(null);
   const [viewport, setViewport] = useState({ top: 0, height: 600 });
   const scrollerRef = useRef(null);
@@ -284,6 +287,9 @@ export const Grid = ({ result, onOpenRow, openRow, selection, onSelect }) => {
 
   const onScroll = (e) => {
     const el = e.currentTarget;
+    // An open result has more rows than the grid holds: ask for the next
+    // batch before the user reaches the end, so it is usually there in time.
+    if (onNearEnd && el.scrollTop + el.clientHeight >= el.scrollHeight - NEAR_END_ROWS * ROW_H) onNearEnd();
     setViewport((prev) => (
       // Only re-render when the slice could actually change.
       Math.abs(prev.top - el.scrollTop) >= ROW_H || prev.height !== el.clientHeight
@@ -617,13 +623,15 @@ const DocCard = React.memo(function DocCard({ doc, index, isOpen, onToggle }) {
 // symptom — a thousand documents never hit the DOM at once.
 const JSON_CHUNK = 150;
 
-export const JsonView = ({ result }) => {
+export const JsonView = ({ result, onLoadMore = null, loadingMore = false }) => {
   const [open, setOpen] = useState(() => new Set([0]));
   const [shown, setShown] = useState(JSON_CHUNK);
   const rows = result.rows || [];
 
-  // A new result starts from the top again.
-  useEffect(() => { setShown(JSON_CHUNK); setOpen(new Set([0])); }, [result]);
+  // A new result starts from the top again. Rows appended to the same result
+  // (a "load more") keep the first row, and so keep the place.
+  const firstRow = rows[0];
+  useEffect(() => { setShown(JSON_CHUNK); setOpen(new Set([0])); }, [firstRow]);
 
   const toggle = useCallback((i) => setOpen((prev) => {
     const next = new Set(prev);
@@ -651,6 +659,23 @@ export const JsonView = ({ result }) => {
             }}
           >
             Show {Math.min(JSON_CHUNK, remaining)} more · {remaining} left
+          </button>
+        </div>
+      )}
+
+      {remaining <= 0 && onLoadMore && (
+        <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 12px 2px' }}>
+          <button
+            type="button"
+            disabled={loadingMore}
+            onClick={onLoadMore}
+            style={{
+              padding: '5px 14px', borderRadius: 5, cursor: loadingMore ? 'default' : 'pointer',
+              border: `1px solid ${C.border2}`, background: C.surface, color: C.text,
+              fontFamily: MONO, fontSize: 10.5,
+            }}
+          >
+            {loadingMore ? 'Loading…' : 'Load the next batch from the database'}
           </button>
         </div>
       )}

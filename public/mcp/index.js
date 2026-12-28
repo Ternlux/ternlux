@@ -79,8 +79,10 @@ const FILE_FILTERS = {
 const RUN_QUERY_DESCRIPTION = [
   'Read rows from a saved connection. READ-ONLY: SQL SELECT / WITH…SELECT / SHOW / EXPLAIN / DESCRIBE, MongoDB',
   'find / count / aggregate (no $out or $merge), vector count / list / fetch. Anything that changes data is refused;',
-  'changes only happen when a workflow built in Ternlux runs. Max 50 rows per call — add a LIMIT too. Before a broad',
-  'query, run a count first and narrow the filter if it is large. The query by connection type:',
+  'changes only happen when a workflow built in Ternlux runs. `limit` rows come back (default 50, no maximum), with',
+  'rowCount (rows the query matched) and truncated: true when it matched more. Every row you ask for comes back into',
+  'your context, so ask for what you need: aggregate in the query, add a LIMIT so the database stops early, and run a',
+  'count first when a result may be large. The query by connection type:',
   '• SQL databases and local files (DuckDB): a SQL string in that database\'s dialect. For a folder or file connection,',
   '  use the table name find_files or get_tables returned — not the connection name.',
   '• MongoDB: a JSON object. {"collection":"orders","filter":{"status":"paid"},"sort":{"createdAt":-1},',
@@ -221,7 +223,7 @@ function allTools() {
             description: 'SQL text for SQL databases and local files; a JSON object (as text) for MongoDB, Google '
               + 'Sheets, LanceDB and Pinecone — see the tool description.',
           },
-          limit: { type: 'number' },
+          limit: { type: 'number', description: 'Rows to return. Default 50, no maximum.' },
         },
         required: ['connection', 'query'],
         additionalProperties: false,

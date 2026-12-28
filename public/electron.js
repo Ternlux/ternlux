@@ -6182,6 +6182,8 @@ app.on('before-quit', async (event) => {
   telegram.stop();
   slack.stop();
   try { await mcpServer.stop(); } catch (_) { /* quitting anyway */ }
+  // Release the cursors the Data Explorer kept open for "load more".
+  try { require('./database/openResults').closeAll(); } catch (_) { /* quitting anyway */ }
   // Stop the local MCP servers that MCP connections started.
   try { await require('./lib/mcpClient').closeAll(); } catch (_) { /* quitting anyway */ }
 

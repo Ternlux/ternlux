@@ -43,8 +43,11 @@ const indent = (text, n) => text.split('\n').map((l) => ' '.repeat(n) + l).join(
 // copy that could drift from what the model was told.
 // ---------------------------------------------------------------------------
 
-// Row cap applied to every run_query / run_javascript result.
+// Row cap applied to every run_javascript result.
 const MAX_QUERY_ROWS = 50;
+// run_query's row count when the model sends no `limit`. A default, not a cap:
+// the model may ask for more, and is told every row costs it context.
+const DEFAULT_QUERY_ROWS = 50;
 // Per-field truncation applied to tool results in the scratchpad.
 const MAX_FIELD_CHARS = 50000;
 // Tool calls the model may batch into one turn.
@@ -177,6 +180,8 @@ Rules:
   single document or nested object (shown as formatted JSON) — so it's the safe
   choice for any result that isn't a clean set of {x,y} points. A "dataset" for a
   table may be any array of row objects; it is not limited to { x, y }.
+- A "table" whose source is a run_query shows every row it returned (up to
+  10,000); other visuals show up to 500 points.
 - At most 3 visuals. Omit "visuals" entirely when there is nothing to show.`;
 
 /**
@@ -460,7 +465,10 @@ const INFO_TOOLS_SECTION = `Information-gathering (use freely to confirm columns
 - list_mcp_tools { connection } → the tools an MCP server connection offers (lists, calls nothing)
 - get_tables { connection }  → tables/collections in a saved connection
 - get_columns { connection, table, schema? } → columns
-- run_query { connection, query, limit? } → sample rows (cap ${MAX_QUERY_ROWS}).
+- run_query { connection, query, limit? } → rows: \`limit\` of them (default
+                              ${DEFAULT_QUERY_ROWS}, no maximum), rowCount, and truncated: true
+                              when the query matched more. Every row comes back
+                              into your context, so sample small and add LIMIT.
                               READ-ONLY: only SELECT-style reads run; data-modifying
                               queries are blocked. Writes happen when the built
                               workflow executes, never through this tool.
@@ -557,7 +565,20 @@ ${STOP_LOOKING_SECTION}
   press Refresh.
 - get_tables { connection } → tables/collections
 - get_columns { connection, table, schema? } → columns
-- run_query { connection, query, limit? } → rows, max ${MAX_QUERY_ROWS} (add LIMIT too)
+- run_query { connection, query, limit?, final? } → rows (add LIMIT too)
+  • limit: rows returned, default ${DEFAULT_QUERY_ROWS}. There is NO maximum, but be
+    careful with it: every row you get back is added to your context and sent
+    again with every later turn, until your final answer ends the loop. A
+    result over ~${MAX_FIELD_CHARS} characters is also cut short in what you see.
+    So ask for the rows you need: aggregate in SQL (GROUP BY, COUNT, SUM)
+    rather than reading rows to add them up, add LIMIT so the database stops
+    early, and COUNT first when a result may be large. The result has rowCount
+    (rows the query matched), returned, and truncated: true when there were
+    more than limit.
+  • When the rows themselves are what the user asked to see (a list, a
+    table), fetch them as the last thing before your final answer, and show
+    them with a "table" visual whose source is that call (e.g. "3.1"). Set
+    limit to how many they should see. Don't copy rows into the answer text.
   • READ-ONLY. Only reads run: SQL SELECT / WITH … SELECT / SHOW / EXPLAIN /
     DESCRIBE; MongoDB find / count / aggregate without $out|$merge; vector
     query / fetch. Anything that writes (INSERT, UPDATE, DELETE, DROP, CREATE,
@@ -2415,6 +2436,7 @@ module.exports = {
   PROMPT_KINDS: Object.keys(PROMPTS),
   // Prompt-facing limits — imported by chatAssistant.js rather than duplicated.
   MAX_QUERY_ROWS,
+  DEFAULT_QUERY_ROWS,
   MAX_FIELD_CHARS,
   MAX_ACTIONS_PER_STEP,
   MAX_STEPS_PER_QUESTION,

@@ -364,6 +364,29 @@ async function withLoadRetry(run, { attempts = 6, baseMs = 2500, label = 'load j
   throw lastError;
 }
 
+/**
+ * Later batches of a query job's result (see public/database/openResults.js).
+ * BigQuery keeps every query's result in a temporary table for about a day;
+ * getQueryResults reads any slice of it by startIndex. A page may come back
+ * smaller than asked (BigQuery caps a page by bytes), so the offset advances
+ * by what actually arrived, and the job's totalRows says when it is done.
+ */
+function jobMore(job, pending, from, firstPage) {
+  let at = from;
+  let closed = false;
+  const total = firstPage && firstPage.totalRows != null ? Number(firstPage.totalRows) : Infinity;
+  return {
+    pending,
+    read: async (n) => {
+      if (closed || at >= total) return [];
+      const [rows] = await job.getQueryResults({ startIndex: String(at), maxResults: n, autoPaginate: false });
+      at += rows.length;
+      return unwrapBigQueryRows(rows);
+    },
+    close: () => { closed = true; },
+  };
+}
+
 module.exports = {
   type: 'connector',
   id: 'bigquery',
@@ -703,7 +726,7 @@ module.exports = {
 
       const [job] = await bigquery.createQueryJob(jobOptions);
       // One past the cap, so "is there more?" is observed rather than assumed.
-      const [allRows] = maxRows > 0
+      const [allRows, , firstPage] = maxRows > 0
         ? await job.getQueryResults({ maxResults: maxRows + 1, autoPaginate: false })
         : await job.getQueryResults();
 
@@ -740,7 +763,13 @@ module.exports = {
         columns: columns,
         rowCount: affectedRows ?? rows.length,
         ...(affectedRows != null ? { affectedRows } : {}),
-        ...(maxRows > 0 ? { truncated: allRows.length > maxRows } : {})
+        ...(maxRows > 0 ? { truncated: allRows.length > maxRows } : {}),
+        // The rest, for the Data Explorer's next batches: pages of the job's
+        // saved result, read by row offset. The query is not run (or billed)
+        // again, and nothing is held open between batches.
+        ...(maxRows > 0 && options.keepOpen && allRows.length > maxRows
+          ? { more: jobMore(job, unwrapBigQueryRows(allRows.slice(maxRows)), allRows.length, firstPage) }
+          : {}),
       };
     } catch (error) {
       console.error('BigQuery runQuery error:', error);

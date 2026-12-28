@@ -92,6 +92,84 @@ const chartOptions = {
     },
 };
 
+// Rows drawn above and below the visible window of a long table.
+const TABLE_OVERSCAN = 20;
+// Fixed row height, so the window can be computed from scrollTop alone.
+const TABLE_ROW_H = 28;
+// Below this many rows every row is drawn, as before.
+const WINDOW_FROM = 200;
+
+/**
+ * The chat's table visual. A short table draws every row; a long one (a
+ * `final` query result can hold thousands) draws only the rows in view, with
+ * spacer rows standing in for the rest so the scrollbar stays true.
+ */
+function ResultTable({ rows, columns, renderCell, totalRows }) {
+    const [scrollTop, setScrollTop] = useState(0);
+    const windowed = rows.length > WINDOW_FROM;
+    const viewport = 400;
+    const first = windowed ? Math.max(0, Math.floor(scrollTop / TABLE_ROW_H) - TABLE_OVERSCAN) : 0;
+    const last = windowed
+        ? Math.min(rows.length, Math.ceil((scrollTop + viewport) / TABLE_ROW_H) + TABLE_OVERSCAN)
+        : rows.length;
+    const cellSx = windowed
+        ? { fontSize: 11, height: TABLE_ROW_H, py: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 320 }
+        : { fontSize: 11 };
+    return (
+        <Box>
+            <TableContainer
+                component={Paper}
+                sx={{ maxHeight: viewport }}
+                onScroll={windowed ? (e) => setScrollTop(e.currentTarget.scrollTop) : undefined}
+            >
+                <Table stickyHeader size="small">
+                    <TableHead>
+                        <TableRow>
+                            {columns.map((column, index) => (
+                                <TableCell
+                                    key={index}
+                                    sx={{
+                                        backgroundColor: '#f5f5f5',
+                                        fontWeight: 600,
+                                        fontSize: 12,
+                                        minWidth: 150
+                                    }}
+                                >
+                                    {column}
+                                </TableCell>
+                            ))}
+                        </TableRow>
+                    </TableHead>
+                    <TableBody>
+                        {first > 0 && (
+                            <TableRow style={{ height: first * TABLE_ROW_H }}><TableCell colSpan={columns.length} sx={{ p: 0, border: 0 }} /></TableRow>
+                        )}
+                        {rows.slice(first, last).map((row, i) => (
+                            <TableRow key={first + i}>
+                                {columns.map((column, colIndex) => (
+                                    <TableCell key={colIndex} sx={cellSx}>
+                                        {renderCell(row[column])}
+                                    </TableCell>
+                                ))}
+                            </TableRow>
+                        ))}
+                        {last < rows.length && (
+                            <TableRow style={{ height: (rows.length - last) * TABLE_ROW_H }}><TableCell colSpan={columns.length} sx={{ p: 0, border: 0 }} /></TableRow>
+                        )}
+                    </TableBody>
+                </Table>
+            </TableContainer>
+            {(windowed || totalRows) && (
+                <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mt: 0.5 }}>
+                    {totalRows
+                        ? `Showing the first ${rows.length.toLocaleString()} of ${Number(totalRows).toLocaleString()} rows.`
+                        : `${rows.length.toLocaleString()} rows.`}
+                </Typography>
+            )}
+        </Box>
+    );
+}
+
 const DataVisualization = ({ visualizationData, onSaveToMain, boxClickFunction, isLoading = false, hideMenu = false, compact = false, bare = false }) => {
     const [anchorEl, setAnchorEl] = useState(null);
     const open = Boolean(anchorEl);
@@ -323,41 +401,12 @@ const DataVisualization = ({ visualizationData, onSaveToMain, boxClickFunction, 
                 };
 
                 return (
-                    <TableContainer component={Paper} sx={{ maxHeight: 400 }}>
-                        <Table stickyHeader size="small">
-                            <TableHead>
-                                <TableRow>
-                                    {tableColumns.map((column, index) => (
-                                        <TableCell
-                                            key={index}
-                                            sx={{
-                                                backgroundColor: '#f5f5f5',
-                                                fontWeight: 600,
-                                                fontSize: 12,
-                                                minWidth: 150
-                                            }}
-                                        >
-                                            {column}
-                                        </TableCell>
-                                    ))}
-                                </TableRow>
-                            </TableHead>
-                            <TableBody>
-                                {tableRows.map((row, rowIndex) => (
-                                    <TableRow key={rowIndex}>
-                                        {tableColumns.map((column, colIndex) => (
-                                            <TableCell
-                                                key={colIndex}
-                                                sx={{ fontSize: 11 }}
-                                            >
-                                                {renderCell(row[column])}
-                                            </TableCell>
-                                        ))}
-                                    </TableRow>
-                                ))}
-                            </TableBody>
-                        </Table>
-                    </TableContainer>
+                    <ResultTable
+                        rows={tableRows}
+                        columns={tableColumns}
+                        renderCell={renderCell}
+                        totalRows={visualizationData.totalRows}
+                    />
                 );
 
             case 'box':

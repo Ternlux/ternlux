@@ -81,6 +81,72 @@ const queryError = (error) => ({
  */
 const varcharFor = (maxLen) => Math.ceil(Math.min(Math.max((maxLen || 0) * 1.5, 255), 65535));
 
+const path = require('path');
+const { createRowPump } = require(path.join(__dirname, '..', '..', '..', 'public', 'database', 'rowPump'));
+
+/**
+ * The Data Explorer's read: the first maxRows rows, and when there are more,
+ * the stream left PAUSED so the next batch comes from the same result
+ * (`more`, see public/database/openResults.js). The statement runs once.
+ *
+ * Pausing the stream stops mysql2 reading the socket, so MySQL holds the rest
+ * of the result rather than this process buffering it. Closing a result that
+ * was not read to the end destroys the connection instead of returning it to
+ * the pool: its socket still has the unread rows on it.
+ */
+function readKeepingOpen(connection, sqlQuery, maxRows, options) {
+  let columns = [];
+  let stream;
+  try {
+    const q = connection.connection.query(options.rowsAsArrays
+      ? { sql: sqlQuery, rowsAsArray: true }
+      : sqlQuery);
+    q.on('fields', (fields) => { columns = (fields || []).map((f) => f.name); });
+    stream = q.stream();
+  } catch (error) {
+    connection.release();
+    return Promise.resolve(queryError(error));
+  }
+  const pump = createRowPump({ pause: () => stream.pause(), resume: () => stream.resume() });
+  stream.on('data', (row) => pump.push(row));
+  stream.on('end', () => pump.end());
+  stream.on('error', (err) => pump.fail(err));
+
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (pump.ended) connection.release();
+    else {
+      try { stream.destroy(); } catch (_) { /* gone */ }
+      connection.destroy();
+    }
+  };
+
+  return pump.read(maxRows + 1).then((all) => {
+    const truncated = all.length > maxRows;
+    if (!truncated) close();
+    return {
+      success: true,
+      rows: all.slice(0, maxRows),
+      columns: columns.length ? columns : Object.keys(all[0] || {}),
+      rowCount: Math.min(all.length, maxRows),
+      truncated,
+      ...(truncated ? {
+        more: {
+          pending: all.slice(maxRows),
+          read: (n) => (closed ? Promise.resolve([]) : pump.read(n)),
+          close,
+        },
+      } : {}),
+      ...(options.rowsAsArrays ? { rowsAreArrays: true } : {}),
+    };
+  }, (err) => {
+    close();
+    return queryError(err);
+  });
+}
+
 module.exports = {
   type: 'connector',
   id: 'mysql',
@@ -305,6 +371,8 @@ module.exports = {
     } catch (error) {
       return queryError(error);
     }
+
+    if (options.keepOpen) return readKeepingOpen(connection, sqlQuery, maxRows, options);
 
     return new Promise((resolve) => {
       const rows = [];

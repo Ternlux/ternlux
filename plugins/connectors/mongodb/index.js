@@ -358,6 +358,60 @@ function jsBsonType(v) {
   return 'string';
 }
 
+/**
+ * The Data Explorer's read of a find or aggregate cursor: the first `cap`
+ * documents, and when there are more, the cursor left open for the next
+ * batches (`more`, see public/database/openResults.js). `ceiling` is the
+ * user's own .limit(), which the batches never read past.
+ *
+ * MongoDB closes a cursor left idle for ten minutes; the explorer closes its
+ * open results on the same schedule, and a read of a cursor the server
+ * already dropped is reported as an error that says to run it again.
+ */
+async function readCursorKeepingOpen(cursor, cap, ceiling = Infinity) {
+  let taken = 0;
+  let closed = false;
+  // The driver throws on next() once a cursor has returned its last document,
+  // so the end is remembered rather than asked again.
+  let drained = false;
+  const take = async (n) => {
+    const out = [];
+    const room = Math.min(n, ceiling - taken);
+    while (!closed && !drained && out.length < room) {
+      // eslint-disable-next-line no-await-in-loop
+      const doc = await cursor.next();
+      if (doc == null) { drained = true; break; }
+      out.push(doc);
+    }
+    taken += out.length;
+    return out;
+  };
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await cursor.close().catch(() => {});
+  };
+  let first;
+  try {
+    first = await take(cap + 1);
+  } catch (err) {
+    await close();
+    throw err;
+  }
+  const docs = first.slice(0, cap);
+  const truncated = first.length > cap;
+  if (!truncated) await close();
+  return {
+    success: true,
+    rows: docs,
+    columns: docs.length ? Object.keys(docs[0]) : [],
+    rowCount: docs.length,
+    truncated,
+    json: true,
+    ...(truncated ? { more: { pending: first.slice(cap), read: take, close } } : {}),
+  };
+}
+
 module.exports = {
   type: 'connector',
   id: 'mongodb',
@@ -643,6 +697,9 @@ module.exports = {
       // Read one past the cap so "there is more" is observed, not guessed.
       // Never with noCap — opts is null there and nothing is being capped.
       const probe = opts ? limit + 1 : null;
+      // The Data Explorer reads the rest of a capped result from the same
+      // cursor as the user scrolls (public/database/openResults.js).
+      const keepOpen = Boolean(opts && opts.keepOpen);
       const connection = await getConnection(config, connectionId);
       query = query?.query ? query.query : query;
       const params = typeof query === 'string' ? JSON.parse(query) : query;
@@ -955,14 +1012,19 @@ module.exports = {
             // here, where we can still tell whether anything was left behind.
             const all = await coll.distinct(params.field, params.filter || {});
             const values = probe ? all.slice(0, limit) : all;
+            const asRow = (v) => ({ [params.field]: v });
             return {
               success: true,
               // Scalars need a column to sit in, and the field the user asked
               // about is the one to name it after.
-              rows: values.map((v) => ({ [params.field]: v })),
+              rows: values.map(asRow),
               columns: [params.field],
               rowCount: values.length,
               truncated: probe ? all.length > values.length : undefined,
+              // distinct answers all at once, so the rest is already here.
+              ...(keepOpen && all.length > values.length
+                ? { more: { pending: all.slice(values.length).map(asRow), read: async () => [], close: () => {} } }
+                : {}),
               values,
               json: true,
             };
@@ -1050,6 +1112,10 @@ module.exports = {
 
             let docs;
             let more = false;
+            if (keepOpen && asked > ceiling) {
+              const cursor = coll.aggregate(params.pipeline);
+              return await readCursorKeepingOpen(cursor, limit, asked);
+            }
             if (stopAt !== Infinity) {
               const cursor = coll.aggregate(params.pipeline);
               docs = [];
@@ -1099,6 +1165,12 @@ module.exports = {
         // have nothing to apply to.
         const plan = await cursor.explain(params.explain === true ? undefined : params.explain);
         return { success: true, rows: [plan], columns: Object.keys(plan), rowCount: 1, json: true };
+      }
+      // The explorer's cap is the tighter one: show the first batch and keep
+      // the cursor for the rest (up to the user's own .limit(), if any).
+      if (keepOpen && !(params.limit && params.limit <= limit)) {
+        if (params.limit) cursor = cursor.limit(params.limit);
+        return await readCursorKeepingOpen(cursor, limit, params.limit || Infinity);
       }
       // The cursor does the limiting. When the explorer asked for a cap we read
       // one extra document to tell whether more were waiting, then drop it.

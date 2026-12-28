@@ -9,13 +9,19 @@
  * objects) render as JSON. Statements that return no rows get a message pane.
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { C, MONO, SANS, Icon } from './theme';
 // The grid, the JSON cards and the Table/JSON switch are shared with the
 // workflow Data Preview — see ResultsView.js for the shape they read.
 import {
   Grid, JsonView, RowDetail, ViewToggle, autoViewFor, formatCell, useCopySelection,
 } from './ResultsView';
+
+// Rows read per "load more", the same as the first batch of a run.
+const MORE_BATCH = 5000;
+// A tab stops reading at this many rows: they all live in this window's
+// memory, and sorting or exporting covers every one of them.
+const MAX_LOADED_ROWS = 100000;
 
 const toCsv = (columns, rows) => {
   const esc = (v) => {
@@ -200,6 +206,72 @@ const ResultsPanel = ({
   const shownError = activeSheet.error || null;
   const busy = running && !onPinnedTab;
   const failed = Boolean(shownError);
+
+  // ── reading more of an open result ──────────────────────────────────────
+  // A run that stopped at the cap leaves its query open (result.resultId);
+  // scrolling near the end of the grid reads the next batch from it and
+  // appends it to that tab's rows. See public/database/openResults.js.
+  const sheetsRef = useRef(sheets);
+  sheetsRef.current = sheets;
+  const loadingMoreRef = useRef(new Set());
+  const [loadingMore, setLoadingMore] = useState(null);
+
+  const loadMore = useCallback(async (sheetId) => {
+    const api = window.electronAPI && window.electronAPI.explorer;
+    const sheet = sheetsRef.current.find((s) => s.id === sheetId);
+    const r = sheet && sheet.result;
+    if (!api || !api.more || !r || !r.resultId || loadingMoreRef.current.has(sheetId)) return;
+    const room = MAX_LOADED_ROWS - (r.rows || []).length;
+    if (room <= 0) return;
+    loadingMoreRef.current.add(sheetId);
+    setLoadingMore(sheetId);
+    let res;
+    try {
+      res = await api.more(r.resultId, Math.min(MORE_BATCH, room));
+    } catch (err) {
+      res = { success: false, message: err.message };
+    }
+    loadingMoreRef.current.delete(sheetId);
+    setLoadingMore(null);
+    setSheets((prev) => prev.map((s) => {
+      // The tab moved on (a new run landed in it) while this batch was read.
+      if (s.id !== sheetId || !s.result || s.result.resultId !== r.resultId) return s;
+      if (!res || !res.success) {
+        return { ...s, result: { ...s.result, resultId: null, moreError: (res && res.message) || 'Could not read more rows.' } };
+      }
+      const rows = s.result.rows.concat(res.rows || []);
+      const atCeiling = Boolean(res.hasMore) && rows.length >= MAX_LOADED_ROWS;
+      return {
+        ...s,
+        result: {
+          ...s.result,
+          rows,
+          rowCount: rows.length,
+          truncated: Boolean(res.hasMore),
+          // Dropping the id is what closes the query (the effect below).
+          resultId: res.hasMore && !atCeiling ? r.resultId : null,
+          atCeiling,
+        },
+      };
+    }));
+  }, []);
+
+  // Close an open result once no tab holds it: a new run replaced it, its tab
+  // closed, or it reached the ceiling. Everything still open closes when the
+  // panel goes away.
+  const openIdsRef = useRef(new Set());
+  useEffect(() => {
+    const api = window.electronAPI && window.electronAPI.explorer;
+    const now = new Set(sheets.map((s) => s.result && s.result.resultId).filter(Boolean));
+    for (const id of openIdsRef.current) {
+      if (!now.has(id) && api && api.closeResult) api.closeResult(id);
+    }
+    openIdsRef.current = now;
+  }, [sheets]);
+  useEffect(() => () => {
+    const api = window.electronAPI && window.electronAPI.explorer;
+    for (const id of openIdsRef.current) if (api && api.closeResult) api.closeResult(id);
+  }, []);
 
   const togglePin = (sheet) => {
     if (!sheet.pinned) {
@@ -471,9 +543,17 @@ const ResultsPanel = ({
                     onOpenRow={setOpenRow}
                     selection={selection}
                     onSelect={setSelection}
+                    onNearEnd={shown.resultId ? () => loadMore(activeSheet.id) : null}
                   />
                 )}
-                {!busy && !failed && hasRows && view === 'json' && <JsonView key={`${activeSheet.id}-${activeSheet.rev}`} result={shown} />}
+                {!busy && !failed && hasRows && view === 'json' && (
+                  <JsonView
+                    key={`${activeSheet.id}-${activeSheet.rev}`}
+                    result={shown}
+                    onLoadMore={shown.resultId ? () => loadMore(activeSheet.id) : null}
+                    loadingMore={loadingMore === activeSheet.id}
+                  />
+                )}
                 {!busy && !failed && hasRows && view === 'grid' && openRow !== null && (
                   <RowDetail result={shown} index={openRow} onClose={() => setOpenRow(null)} />
                 )}
@@ -492,12 +572,19 @@ const ResultsPanel = ({
                   there was. */}
               {[
                 shown.truncated
-                  ? `first ${(shown.rows || []).length} ${isDocumentStore ? 'docs' : 'rows'}`
+                  ? `first ${(shown.rows || []).length.toLocaleString()} ${isDocumentStore ? 'docs' : 'rows'}`
                   : `${shown.rowCount != null ? shown.rowCount : (shown.rows || []).length} ${isDocumentStore ? 'docs' : 'rows'}`,
                 `${shown.ms} ms`,
-                shown.truncated
-                  ? `capped at ${shown.rowCap || (shown.rows || []).length} — narrow the query for more`
-                  : null,
+                // An open result reads on as the grid scrolls; the rest are
+                // reads that cannot go further, and say why.
+                !shown.truncated ? null
+                  : shown.resultId
+                    ? (loadingMore === activeSheet.id ? 'loading the next batch…' : 'scroll down for more')
+                    : shown.atCeiling
+                      ? `capped at ${MAX_LOADED_ROWS.toLocaleString()} loaded rows — narrow the query for more`
+                      : shown.moreError
+                        ? `more rows failed: ${shown.moreError}`
+                        : `capped at ${shown.rowCap || (shown.rows || []).length} — narrow the query for more`,
                 // A pinned tab shows none of what happens after it — say so
                 // here, so a run failing behind it is never silent.
                 onPinnedTab

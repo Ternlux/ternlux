@@ -66,6 +66,7 @@ const { apiReferenceForCtx } = require('../lib/apiPresets');
 const {
   buildPrompt,
   MAX_QUERY_ROWS,
+  DEFAULT_QUERY_ROWS,
   MAX_FIELD_CHARS,
   MAX_ACTIONS_PER_STEP,
   MAX_STEPS_PER_QUESTION,
@@ -670,6 +671,17 @@ function readOnlyHelpers(helpers, provider) {
 }
 
 // Shared tool helpers reused by both agents (read-only lookups).
+/**
+ * How many rows run_query hands back. DEFAULT_QUERY_ROWS when the model sends
+ * no usable limit; otherwise what it asked for, with no ceiling. The prompts
+ * tell it every row lands in its context, which is what keeps the number
+ * sensible, and `final` is the way to return many rows without reading them.
+ */
+function queryRowLimit(value) {
+  const n = Math.floor(Number(value));
+  return n > 0 ? n : DEFAULT_QUERY_ROWS;
+}
+
 const SHARED_TOOLS = {
   // Dashboards — saved in the Dashboards tab or still in a chat (public/dashboards/lookup.js).
   async list_dashboards({ getDb }) {
@@ -856,7 +868,7 @@ const SHARED_TOOLS = {
     // Only a single SELECT is accepted there, so it needs no AI classifier.
     const record = sheetQuery.findConnection(helpers.connections, args.connection);
     if (sheetQuery.isSheetsConnection(record)) {
-      return sheetQuery.querySheet(helpers, record, args, Math.min(Number(args.limit) || MAX_QUERY_ROWS, MAX_QUERY_ROWS));
+      return sheetQuery.querySheet(helpers, record, args, queryRowLimit(args.limit));
     }
     // Read-only guard for BOTH agents. Neither the analysis agent nor the
     // workflow-builder sub-agent may mutate data through run_query — the
@@ -904,13 +916,22 @@ const SHARED_TOOLS = {
         + 'a workflow with plan_workflow_build.',
       );
     }
-    const limit = Math.min(Number(args.limit) || MAX_QUERY_ROWS, MAX_QUERY_ROWS);
+    const limit = queryRowLimit(args.limit);
     const queryArg = typeof args.query === 'string' ? args.query : args.query;
     const rows = await helpers.runQuery(args.connection, queryArg);
     const arr = Array.isArray(rows) ? rows : (rows?.rows || rows?.data || []);
+    const kept = arr.slice(0, limit);
     // A saved Google Sheets copy says how fresh it is, so the answer can too.
     const freshness = sheetQuery.copyFreshness(record);
-    return { rowCount: arr.length, rows: arr.slice(0, limit), ...(freshness ? { freshness } : {}) };
+    return {
+      // rowCount is what the query matched; `returned` is what came back. The
+      // flag says so outright, so a model never reads 50 rows as "there are 50".
+      rowCount: arr.length,
+      returned: kept.length,
+      truncated: arr.length > kept.length,
+      rows: kept,
+      ...(freshness ? { freshness } : {}),
+    };
   },
 };
 
@@ -3291,6 +3312,35 @@ const contextIsUnsavedWorkflow = (activeContext) => !!(activeContext
 // only removes detail the caller deliberately went and fetched.
 const SELF_SLIMMING_TOOLS = new Set(['get_workflow', 'get_workflow_nodes', 'list_workflows']);
 
+/**
+ * What the model reads of a run_query result: every row, minified, as many as
+ * fit in MAX_FIELD_CHARS. A result that does not fit loses whole rows from the
+ * end, and says how many it kept: cutting the JSON mid-row, as the generic
+ * trim does, read to the model as a result it had somehow failed to receive.
+ */
+function serializeQueryObservation(result) {
+  const { rows, ...meta } = result;
+  const full = JSON.stringify(result);
+  if (full.length <= MAX_FIELD_CHARS) return full;
+  // Rows are kept from the start until the budget runs out.
+  const head = JSON.stringify(meta);
+  let budget = MAX_FIELD_CHARS - head.length - 300;
+  const kept = [];
+  for (const row of rows) {
+    const text = JSON.stringify(row);
+    if (text.length + 1 > budget) break;
+    budget -= text.length + 1;
+    kept.push(row);
+  }
+  return JSON.stringify({
+    ...meta,
+    rows: kept,
+    rowsShown: kept.length,
+    note: `Only the first ${kept.length} of the ${rows.length} returned rows fit here. Ask for fewer rows or `
+      + 'columns, or aggregate in SQL.',
+  });
+}
+
 function serializeObservation(action) {
   if (action.error) return `ERROR: ${action.error}`;
   // Every tool result reaches the model through here — run_query rows,
@@ -3301,6 +3351,9 @@ function serializeObservation(action) {
   const result = stripVectors(action.result);
   // Trimming one of these mid-JSON makes the AI think it missed something and
   // refetch on the next turn.
+  if (action.tool === 'run_query' && result && typeof result === 'object' && Array.isArray(result.rows)) {
+    return serializeQueryObservation(result);
+  }
   const skipTrim = SELF_SLIMMING_TOOLS.has(action.tool);
   if (skipTrim) {
     // Minified on purpose: indentation was over half of these payloads and
@@ -3664,6 +3717,11 @@ function pruneUnrunToolCalls(raw, executed) {
 // table (or is dropped) rather than erroring the turn.
 const MAX_VISUALS = 3;
 const MAX_VISUAL_POINTS = 500;
+// A table fed by a run_query shows the rows the model fetched for the user,
+// and run_query has no row ceiling, so it shows far more than a chart could
+// plot. The chat saves the answer with its visuals, which is what this
+// ceiling protects.
+const MAX_QUERY_TABLE_ROWS = 10000;
 
 // Pull row objects out of a tool result, whatever connector shape it came in.
 function extractRows(result) {
@@ -3689,6 +3747,15 @@ const isControlEnvelope = (result) => !!result
   && !Array.isArray(result)
   && result.ran === false;
 
+// The action a "<step>.<action>" reference names, or null.
+function actionFromScratchpad(source, scratchpad) {
+  if (typeof source !== 'string') return null;
+  const m = source.match(/^(\d+)\.(\d+)$/);
+  if (!m) return null;
+  const step = (scratchpad || []).find((s) => s.index === Number(m[1]));
+  return (step && Array.isArray(step.actions) && step.actions[Number(m[2]) - 1]) || null;
+}
+
 // Resolve a "<step>.<action>" reference (e.g. "3.1") to that action's raw result.
 function resultFromScratchpad(source, scratchpad) {
   if (typeof source !== 'string') return null;
@@ -3713,17 +3780,23 @@ const isPlainObject = (v) => v && typeof v === 'object' && !Array.isArray(v);
 //   • anything else (single object / document, array of primitives, nested
 //     blob, scalar) → a JSON payload the component shows in a Monaco editor,
 //     mirroring DataPreview's `isJson` document view.
-function tableVisual(title, value) {
+function tableVisual(title, value, maxRows = MAX_VISUAL_POINTS) {
   const base = { type: 'table', title: title || '' };
 
   if (Array.isArray(value) && value.length > 0 && value.every(isPlainObject)) {
-    const list = value.slice(0, MAX_VISUAL_POINTS);
+    const list = value.slice(0, maxRows);
     const columns = [];
     const seen = new Set();
     for (const row of list) {
       for (const k of Object.keys(row)) if (!seen.has(k)) { seen.add(k); columns.push(k); }
     }
-    return { ...base, isJson: false, columns, data: list };
+    return {
+      ...base,
+      isJson: false,
+      columns,
+      data: list,
+      ...(value.length > list.length ? { totalRows: value.length } : {}),
+    };
   }
 
   // Unstructured → JSON view. Cap arrays so we never ship a huge blob.
@@ -3746,11 +3819,11 @@ function resolveVisuals(visuals, scratchpad) {
     // whole result — a document, scalar, etc.). tableVisual decides grid vs
     // JSON view.
     if (type === 'table') {
-      const value = inline
-        ? v.dataset
-        : (() => { const raw = resultFromScratchpad(v.source, scratchpad); return extractRows(raw) ?? raw; })();
+      const raw = inline ? null : resultFromScratchpad(v.source, scratchpad);
+      const value = inline ? v.dataset : (extractRows(raw) ?? raw);
       if (value === null || value === undefined) continue;
-      out.push(tableVisual(title, value));
+      const fromQuery = !inline && actionFromScratchpad(v.source, scratchpad)?.tool === 'run_query';
+      out.push(tableVisual(title, value, fromQuery ? MAX_QUERY_TABLE_ROWS : MAX_VISUAL_POINTS));
       continue;
     }
 
@@ -4768,6 +4841,9 @@ async function refreshPresentation({ presentation, helpers, getDb = null }) {
 }
 
 module.exports = {
+  _serializeObservation: serializeObservation,
+  _resolveVisuals: resolveVisuals,
+  _MAX_QUERY_TABLE_ROWS: MAX_QUERY_TABLE_ROWS,
   _mcpWriteWarning: mcpWriteWarning,
   _runMainTool: runMainTool,
   _fitSnapshot: fitSnapshot,

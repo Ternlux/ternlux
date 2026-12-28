@@ -266,9 +266,16 @@ Values saved on your connections are shown as `[redacted]` there. See
 
 ## Reading large results safely
 
-- Query results are capped at 50 rows per call, and large or wide results
-  are truncated in the assistant's working memory — so before running a
-  broad query it is told to count first, then narrow or limit.
+- A query returns 50 rows unless the assistant asks for more, and there is
+  no maximum. Every row it reads stays in its working memory for the rest of
+  its answer, so it is told to count first, add up in SQL rather than read
+  rows to add them, and limit the rest. Each result says how many rows
+  matched and whether more were left out. A result too big for its working
+  memory keeps the first rows that fit and says so.
+- When the rows themselves are the answer ("list every customer in Ohio"),
+  the assistant fetches them last and shows them in a table in its answer.
+  That table shows up to 10,000 rows. The saved chat keeps the first 200
+  rows of each step's result.
 - Large workflows come back as an outline (each node as an id, type and
   one-line description) and the assistant drills into only the nodes
   relevant to your question.

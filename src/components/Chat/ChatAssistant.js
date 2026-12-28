@@ -81,6 +81,29 @@ function saveGateRefusal(gate, again) {
 // recursively before persisting so the chat history can always be saved.
 // We keep the original key inside the new name so it's recoverable on
 // inspection.
+// Rows of one tool result kept in the saved transcript. run_query has no row
+// ceiling, so one call can return thousands; a later turn replays at most
+// about a thousand tokens of an old result anyway, and the answer's own table
+// visual is saved separately, so the rest would only grow the chat file.
+const MAX_STORED_RESULT_ROWS = 200;
+
+function slimStoredMessages(messages) {
+  return messages.map((m) => {
+    if (m?.kind !== 'step' || !Array.isArray(m.actions)) return m;
+    let changed = false;
+    const actions = m.actions.map((a) => {
+      const rows = a?.result?.rows;
+      if (!Array.isArray(rows) || rows.length <= MAX_STORED_RESULT_ROWS) return a;
+      changed = true;
+      return {
+        ...a,
+        result: { ...a.result, rows: rows.slice(0, MAX_STORED_RESULT_ROWS), rowsStored: MAX_STORED_RESULT_ROWS },
+      };
+    });
+    return changed ? { ...m, actions } : m;
+  });
+}
+
 function sanitizeForNedb(value) {
   if (Array.isArray(value)) return value.map(sanitizeForNedb);
   if (value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
@@ -3225,7 +3248,7 @@ const ChatAssistant = ({ activeContext: incomingContext = null, onWorkflowBuilt 
         const doc = {
           id: c.id,
           title: c.title || 'New chat',
-          messages: c.messages || [],
+          messages: slimStoredMessages(c.messages || []),
           agentMode: c.agentMode || 'main',
           workflowSession: c.workflowSession || null,
           pendingBuild: c.pendingBuild || null,

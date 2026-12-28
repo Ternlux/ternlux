@@ -295,6 +295,35 @@ const queryError = (error) => ({
   sqlState: error && error.sqlState,
 });
 
+/**
+ * The rest of a statement's result, for the Data Explorer (see
+ * public/database/openResults.js). Snowflake keeps a statement's result on
+ * the server, and streamRows reads any range of it, so each batch is the next
+ * range of the SAME result: the statement is not run again, and nothing is
+ * held open here between batches.
+ */
+function statementMore(stmt, pending, from) {
+  let at = from;
+  let closed = false;
+  const total = () => {
+    try { return Number(stmt.getNumRows()); } catch (_) { return Infinity; }
+  };
+  return {
+    pending,
+    read: (n) => new Promise((resolve, reject) => {
+      const t = total();
+      if (closed || at >= t) { resolve([]); return; }
+      const out = [];
+      // `end` is inclusive and zero-based.
+      const stream = stmt.streamRows({ start: at, end: (Number.isFinite(t) ? Math.min(at + n, t) : at + n) - 1 });
+      stream.on('data', (row) => out.push(row));
+      stream.on('error', reject);
+      stream.on('end', () => { at += out.length; resolve(out); });
+    }),
+    close: () => { closed = true; },
+  };
+}
+
 module.exports = {
   type: 'connector',
   id: 'snowflake',
@@ -619,14 +648,18 @@ module.exports = {
             const stream = stmt.streamRows({ start: 0, end: maxRows });
             stream.on('data', (row) => rows.push(row));
             stream.on('error', (streamErr) => resolve(queryError(streamErr)));
-            stream.on('end', () => resolve({
-              success: true,
-              rows: rows.slice(0, maxRows),
-              columns,
-              rowCount: Math.min(rows.length, maxRows),
-              truncated: rows.length > maxRows,
-              ...(options.rowsAsArrays ? { rowsAreArrays: true } : {}),
-            }));
+            stream.on('end', () => {
+              const truncated = rows.length > maxRows;
+              resolve({
+                success: true,
+                rows: rows.slice(0, maxRows),
+                columns,
+                rowCount: Math.min(rows.length, maxRows),
+                truncated,
+                ...(truncated && options.keepOpen ? { more: statementMore(stmt, rows.slice(maxRows), maxRows + 1) } : {}),
+                ...(options.rowsAsArrays ? { rowsAreArrays: true } : {}),
+              });
+            });
           }
         });
       });

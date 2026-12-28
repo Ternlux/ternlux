@@ -853,6 +853,87 @@ async function queryUpTo(sql, maxRows, { params = null } = {}) {
 }
 
 /**
+ * Run a statement and read its first `maxRows` rows, leaving the rest of the
+ * result OPEN for the Data Explorer to read in later batches (`more`, see
+ * public/database/openResults.js). The statement runs once; every batch comes
+ * from the same streaming result.
+ *
+ * On its own connection, for the reason streamRows gives: the result stays
+ * open between batches, for minutes, and the shared connection is in use by
+ * everything else meanwhile. The user's attached databases are held attached
+ * (busy) until the result is closed.
+ *
+ * @returns {Promise<{rows, columns, rowCount, ms, truncated, more?}>}
+ */
+async function queryOpen(sql, maxRows) {
+  const cap = Math.max(1, Number(maxRows) || 1);
+  const started = Date.now();
+  busy += 1;
+  if (releaseTimer) { clearTimeout(releaseTimer); releaseTimer = null; }
+  let connection = null;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    try { if (connection) connection.closeSync(); } catch (_) { /* already gone */ }
+    letGo();
+  };
+  try {
+    let searchPath = null;
+    try {
+      const { rows } = await query(`SELECT current_setting('search_path') AS p`);
+      searchPath = rows[0]?.p || null;
+    } catch (_) { /* `main` is then the right default */ }
+    const instance = await getInstance();
+    connection = await instance.connect();
+    if (searchPath) await connection.run(`SET search_path = ${quoteLiteral(searchPath)}`);
+
+    const result = await connection.stream(sql);
+    const pages = result.yieldRowObjectJson()[Symbol.asyncIterator]();
+    const buf = [];
+    let done = false;
+    const fill = async (n) => {
+      while (!done && buf.length < n) {
+        // eslint-disable-next-line no-await-in-loop
+        const page = await pages.next();
+        if (page.done) { done = true; break; }
+        for (const row of coerceRows(page.value, result)) buf.push(row);
+      }
+    };
+    await fill(cap + 1);
+    const columns = describeColumns(result);
+    const rows = buf.splice(0, cap);
+    const truncated = buf.length > 0 || !done;
+    if (!truncated) release();
+    return {
+      rows,
+      columns,
+      rowCount: rows.length,
+      ms: Date.now() - started,
+      truncated,
+      ...(truncated ? {
+        more: {
+          pending: buf.splice(0),
+          read: async (n) => {
+            if (released) return [];
+            await fill(n);
+            return buf.splice(0, n);
+          },
+          close: () => {
+            if (!released) { try { pages.return && pages.return(); } catch (_) { /* done */ } }
+            release();
+          },
+        },
+      } : {}),
+    };
+  } catch (err) {
+    if (isFatalError(err)) resetConnection();
+    release();
+    throw err;
+  }
+}
+
+/**
  * Run a statement and yield its rows a chunk at a time, for as long as there
  * are rows. No cap, and never more than one chunk in this process's heap.
  *
@@ -2170,6 +2251,8 @@ module.exports = {
   getConnection,
   query,
   queryUpTo,
+  // A capped read whose result stays open for later batches.
+  queryOpen,
   // Unbounded streaming reads — see streamRows.
   streamRows,
   streamTableRowsAt,

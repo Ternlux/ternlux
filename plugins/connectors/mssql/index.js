@@ -183,6 +183,79 @@ const queryError = (error) => ({
  */
 const nvarcharFor = (maxLen) => Math.ceil(Math.min(Math.max((maxLen || 0) * 1.5, 255), 4000));
 
+const path = require('path');
+const { createRowPump } = require(path.join(__dirname, '..', '..', '..', 'public', 'database', 'rowPump'));
+
+/**
+ * The Data Explorer's read: the first maxRows rows, and when there are more,
+ * the request left PAUSED so the next batch comes from the same result
+ * (`more`, see public/database/openResults.js). The statement runs once.
+ *
+ * request.pause() stops tedious reading the socket, so SQL Server holds the
+ * rest. Closing early resumes and cancels it; the cancel is ours, so its
+ * ECANCEL is not an error.
+ */
+function readKeepingOpen(pool, sqlQuery, maxRows, options) {
+  let columns = [];
+  let affected = 0;
+  let cancelled = false;
+  const request = pool.request();
+  request.stream = true;
+  if (options.rowsAsArrays) request.arrayRowMode = true;
+  const pump = createRowPump({ pause: () => request.pause(), resume: () => request.resume() });
+  request.on('recordset', (recordsetColumns) => {
+    columns = Array.isArray(recordsetColumns)
+      ? recordsetColumns.map((c) => c.name)
+      : Object.keys(recordsetColumns || {});
+  });
+  request.on('row', (row) => pump.push(row));
+  request.on('rowsaffected', (count) => { affected += count || 0; });
+  request.on('error', (err) => {
+    if (cancelled && err && err.code === 'ECANCEL') return;
+    pump.fail(err);
+  });
+  request.on('done', () => pump.end());
+
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (pump.ended) return;
+    cancelled = true;
+    try { request.resume(); } catch (_) { /* not paused */ }
+    try { request.cancel(); } catch (_) { /* already done */ }
+  };
+
+  try {
+    request.query(sqlQuery);
+  } catch (error) {
+    return Promise.resolve(queryError(error));
+  }
+
+  return pump.read(maxRows + 1).then((all) => {
+    const truncated = all.length > maxRows;
+    if (!truncated) close();
+    return {
+      success: true,
+      rows: all.slice(0, maxRows),
+      columns: columns.length ? columns : Object.keys(all[0] || {}),
+      rowCount: Math.min(all.length, maxRows) || affected,
+      truncated,
+      ...(truncated ? {
+        more: {
+          pending: all.slice(maxRows),
+          read: (n) => (closed ? Promise.resolve([]) : pump.read(n)),
+          close,
+        },
+      } : {}),
+      ...(options.rowsAsArrays ? { rowsAreArrays: true } : {}),
+    };
+  }, (err) => {
+    close();
+    return queryError(err);
+  });
+}
+
 module.exports = {
   type: 'connector',
   id: 'mssql',
@@ -411,6 +484,8 @@ module.exports = {
     } catch (error) {
       return queryError(error);
     }
+
+    if (options.keepOpen) return readKeepingOpen(pool, sqlQuery, maxRows, options);
 
     return new Promise((resolve) => {
       const rows = [];

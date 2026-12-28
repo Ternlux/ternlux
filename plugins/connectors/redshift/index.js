@@ -320,14 +320,32 @@ module.exports = {
       }
       // One past the cap, so "is there more?" is observed rather than assumed.
       cursor.read(maxRows + 1, (err, rows, result) => {
-        cursor.close(() => client.release());
+        const all = rows || [];
+        // keepOpen: the Data Explorer reads the rest of this result from the
+        // same cursor as the user scrolls, so the statement is never run a
+        // second time. The client stays checked out of the pool until the
+        // explorer closes it (public/database/openResults.js).
+        const leaveOpen = !err && options.keepOpen && all.length > maxRows;
+        if (!leaveOpen) cursor.close(() => client.release());
         if (err) {
           resolve(queryError(err));
           return;
         }
-        const all = rows || [];
         const capped = all.slice(0, maxRows);
         const fields = (result && result.fields) || [];
+        let closed = false;
+        const more = leaveOpen ? {
+          pending: all.slice(maxRows),
+          read: (n) => new Promise((ok, fail) => {
+            if (closed) { ok([]); return; }
+            cursor.read(n, (readErr, next) => (readErr ? fail(readErr) : ok(next || [])));
+          }),
+          close: () => new Promise((done) => {
+            if (closed) { done(); return; }
+            closed = true;
+            cursor.close(() => { client.release(); done(); });
+          }),
+        } : null;
         resolve({
           success: true,
           rows: capped,
@@ -339,6 +357,7 @@ module.exports = {
           // its command tag is the only count there is, so report that.
           rowCount: capped.length || (result && result.rowCount) || 0,
           truncated: all.length > maxRows,
+          ...(more ? { more } : {}),
         });
       });
     });

@@ -118,6 +118,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** Run one statement. Returns { rows, columns, rowCount, ms, truncated }. */
     run: (dbType, config, connectionId, statement, limit) =>
       ipcRenderer.invoke('explorer:run', { dbType, config, connectionId, statement, limit }),
+    /** The next batch of a run whose result is still open (run returned a resultId). */
+    more: (resultId, limit) => ipcRenderer.invoke('explorer:more', { resultId, limit }),
+    /** Let go of an open result: the grid ran something else or closed. */
+    closeResult: (resultId) => ipcRenderer.invoke('explorer:close-result', { resultId }),
 
     /** The notepad — worksheets persist per connection across restarts. */
     worksheets: {
